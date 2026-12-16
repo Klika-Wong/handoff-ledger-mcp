@@ -1,0 +1,25 @@
+name: Bug Report
+description: Report a bug in handoff-ledger-mcp
+labels: ["bug"]
+body:
+  - type: input
+    id: client
+    attributes:
+      label: AI Coding Client(s)
+      placeholder: e.g. Claude Code, Codex CLI, OpenCode, Gemini CLI, Cursor
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: OS & Python Version
+      placeholder: e.g. macOS 15 / Windows 11 / Ubuntu 24.04, Python 3.12
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to Reproduce
+      description: Tell us what tool or CLI command failed and what happened.
+    validations:
+      required: true

@@ -1,0 +1,28 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.Klika-Wong/handoff-ledger-mcp",
+  "title": "Handoff Ledger",
+  "description": "Pass coding tasks between agents with local SHA-256 file checks and optional approval and review.",
+  "repository": {
+    "url": "https://github.com/Klika-Wong/handoff-ledger-mcp",
+    "source": "github"
+  },
+  "version": "0.1.0",
+  "packages": [
+    {
+      "registryType": "pypi",
+      "identifier": "handoff-ledger-mcp",
+      "version": "0.1.0",
+      "runtimeHint": "uvx",
+      "transport": {
+        "type": "stdio"
+      },
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "serve"
+        }
+      ]
+    }
+  ]
+}

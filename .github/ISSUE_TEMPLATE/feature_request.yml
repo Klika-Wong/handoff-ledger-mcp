@@ -1,0 +1,17 @@
+name: Feature Request
+description: Suggest an enhancement or client integration
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Workflow / Pain Point
+      description: What cross-agent workflow are you trying to solve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+    validations:
+      required: false

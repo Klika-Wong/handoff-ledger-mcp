@@ -1,0 +1,763 @@
+"""Project-owned task exchange with optimistic-locked handoffs and SHA-256 verification.
+
+Controller enqueues and independently reviews tasks; MCP workers claim, hand off,
+and submit results with freshly computed allowlisted file manifests.
+"""
+from __future__ import annotations
+
+from contextlib import contextmanager
+from datetime import datetime, timezone
+import hashlib
+import json
+from pathlib import Path
+import re
+import sqlite3
+import uuid
+
+from . import git_state, receipts
+from .brief import read_brief
+from .context_routes import load_source, plan_context
+from .evidence import EvidenceError, build_manifest, verify_manifest
+from .paths import (
+    is_link,
+    resolve_exchange_dir,
+    resolve_memory_dir,
+    resolve_project_root,
+    safe_subdir,
+)
+from .pool_import import _sensitive_labels
+
+_HANDOFF_SECRET_PATTERN = re.compile(
+    r"(?i)-----BEGIN [A-Z ]*PRIVATE KEY-----|"
+    r"(?:authorization|password|api[_-]?key|access[_-]?token)\s*[:=]\s*[\"']?[^\s<>*]{6,}"
+)
+
+
+class ConnectorError(ValueError):
+    """Raised when an exchange operation violates protocol, scope, or state constraints."""
+
+
+def text(value: object, limit: int = 4000) -> str:
+    if not isinstance(value, str) or not value.strip() or len(value) > limit:
+        raise ConnectorError("expected nonempty bounded text")
+    return value
+
+
+class Exchange:
+    """Atomic SQLite-backed task exchange and handoff ledger bound to one project root."""
+
+    def __init__(
+        self,
+        project: str | Path | None = None,
+        *,
+        exchange_dir: str | None = None,
+        memory_dir: str | None = None,
+    ):
+        original = resolve_project_root(project)
+        for part in [original, *original.parents]:
+            if is_link(part):
+                raise ConnectorError("linked project refused")
+        try:
+            self.project = original.resolve(strict=True)
+        except OSError:
+            raise ConnectorError("project directory is unavailable") from None
+        if not self.project.is_dir():
+            raise ConnectorError("project must be a directory")
+        self.exchange_dir_name = resolve_exchange_dir(exchange_dir)
+        self.memory_dir_name = resolve_memory_dir(memory_dir)
+        self.directory = safe_subdir(self.project, self.exchange_dir_name)
+        self.database = self.directory / "exchange.sqlite3"
+        self._paths()
+        self.directory.mkdir(parents=True, exist_ok=True)
+        if self.directory == self.project / ".handoff-ledger":
+            try:
+                with (self.directory / ".gitignore").open("x", encoding="utf-8") as ignore:
+                    ignore.write("*\n")
+            except FileExistsError:
+                pass
+        with self.connect() as db:
+            db.execute("CREATE TABLE IF NOT EXISTS meta (project TEXT NOT NULL)")
+            row = db.execute("SELECT project FROM meta").fetchone()
+            if row is None:
+                db.execute("INSERT INTO meta VALUES (?)", (str(self.project),))
+            elif row[0] != str(self.project):
+                raise ConnectorError("database belongs to another project")
+            db.execute(
+                """CREATE TABLE IF NOT EXISTS tasks (
+                id TEXT PRIMARY KEY, state TEXT NOT NULL, body TEXT NOT NULL,
+                worker TEXT, claim TEXT, result TEXT, review TEXT)"""
+            )
+            db.execute(
+                """CREATE TABLE IF NOT EXISTS submissions (
+                id TEXT PRIMARY KEY, task_id TEXT NOT NULL, specification TEXT NOT NULL)"""
+            )
+            db.execute(
+                """CREATE TABLE IF NOT EXISTS context_reads (
+                id TEXT PRIMARY KEY, task_id TEXT NOT NULL, source TEXT NOT NULL,
+                sha256 TEXT NOT NULL, brief_sha256 TEXT NOT NULL, bytes INTEGER NOT NULL,
+                recorded_at TEXT NOT NULL)"""
+            )
+            db.execute(
+                """CREATE TABLE IF NOT EXISTS memory_reads (
+                client TEXT PRIMARY KEY, tool TEXT NOT NULL, recorded_at TEXT NOT NULL)"""
+            )
+            db.execute(
+                """CREATE TABLE IF NOT EXISTS task_handoffs (
+                task_id TEXT PRIMARY KEY, revision INTEGER NOT NULL, author TEXT NOT NULL,
+                summary TEXT NOT NULL, receipt TEXT)"""
+            )
+            handoff_cols = {
+                row[1] for row in db.execute("PRAGMA table_info(task_handoffs)").fetchall()
+            }
+            if "receipt" not in handoff_cols:
+                db.execute("ALTER TABLE task_handoffs ADD COLUMN receipt TEXT")
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS history_task_clock(id TEXT PRIMARY KEY, at TEXT NOT NULL)"
+            )
+            db.execute(
+                "CREATE TRIGGER IF NOT EXISTS history_clock_insert AFTER INSERT ON tasks BEGIN "
+                "INSERT OR REPLACE INTO history_task_clock "
+                "VALUES(new.id, strftime('%Y-%m-%dT%H:%M:%fZ','now')); END"
+            )
+            db.execute(
+                "CREATE TRIGGER IF NOT EXISTS history_clock_update AFTER UPDATE ON tasks BEGIN "
+                "INSERT OR REPLACE INTO history_task_clock "
+                "VALUES(new.id, strftime('%Y-%m-%dT%H:%M:%fZ','now')); END"
+            )
+            db.execute(
+                "CREATE TRIGGER IF NOT EXISTS history_clock_handoff AFTER INSERT ON task_handoffs BEGIN "
+                "INSERT OR REPLACE INTO history_task_clock "
+                "VALUES(new.task_id, strftime('%Y-%m-%dT%H:%M:%fZ','now')); END"
+            )
+            if (
+                db.execute("SELECT 1 FROM tasks LIMIT 1").fetchone()
+                and not db.execute("SELECT 1 FROM history_task_clock LIMIT 1").fetchone()
+            ):
+                db.execute(
+                    "INSERT OR IGNORE INTO history_task_clock "
+                    "SELECT id, strftime('%Y-%m-%dT%H:%M:%fZ','now') FROM tasks"
+                )
+
+    def _paths(self) -> None:
+        for path in (
+            self.directory,
+            self.database,
+            Path(str(self.database) + "-journal"),
+            Path(str(self.database) + "-wal"),
+            Path(str(self.database) + "-shm"),
+        ):
+            if is_link(path):
+                raise ConnectorError("linked storage refused")
+            if path.exists() and path.is_file() and path.stat().st_nlink != 1:
+                raise ConnectorError("hardlinked storage refused")
+
+    @contextmanager
+    def connect(self):
+        self._paths()
+        db = sqlite3.connect(self.database, timeout=10)
+        db.row_factory = sqlite3.Row
+        try:
+            with db:
+                yield db
+        finally:
+            db.close()
+
+    def _storage_prefixes(self) -> tuple[str, ...]:
+        return tuple(Path(name).as_posix() + "/" for name in
+                     (self.exchange_dir_name, self.memory_dir_name))
+
+    def approval_scope(self, task: dict) -> dict:
+        """Preview existing workspace changes without touching the draft or Git index."""
+        return git_state.review_scope(self.project, self._storage_prefixes(), task["body"])
+
+    def _lock_git_head(self, body: dict) -> None:
+        if (self.project / ".git").exists():
+            body["git_head"] = git_state.head(self.project)
+
+    def task_handoff(
+        self,
+        task_id: str = "default",
+        summary: str | None = None,
+        revision: int = 0,
+        author: str = "",
+        files: list[str] | None = None,
+    ) -> dict:
+        """Read or update an optimistic-locked handoff note with automatic SHA-256 file receipt.
+
+        Works in zero-friction mode for any topic/slug (default: ``"default"``) without
+        requiring a pre-enqueued task, and automatically links to formal tasks when
+        ``task_id`` matches an enqueued task ID.
+        """
+        task_id = text(task_id, 64)
+        if summary is not None:
+            text(summary, 4000)
+            sensitive = set(_sensitive_labels(summary)) - {
+                "windows_absolute_path",
+                "unix_absolute_path",
+                "email",
+            }
+            if sensitive or _HANDOFF_SECRET_PATTERN.search(summary):
+                raise ConnectorError(
+                    "handoff rejected: summary contains suspected credentials or private keys"
+                )
+        with self.connect() as db:
+            if summary is not None:
+                db.execute("BEGIN IMMEDIATE")
+            has_task = bool(
+                db.execute("SELECT 1 FROM tasks WHERE id=?", (task_id,)).fetchone()
+            )
+            mode = "strict" if has_task else "ad-hoc"
+            row = db.execute(
+                "SELECT revision, author, summary, receipt FROM task_handoffs WHERE task_id=?",
+                (task_id,),
+            ).fetchone()
+            current = (
+                dict(row)
+                if row
+                else dict(revision=0, author="", summary="", receipt=None)
+            )
+            if summary is None:
+                return dict(
+                    task_id=task_id,
+                    mode=mode,
+                    revision=current["revision"],
+                    author=current["author"],
+                    summary=current["summary"],
+                    receipt=receipts.read(self.project, current["receipt"]),
+                )
+            if revision != current["revision"]:
+                raise ConnectorError(
+                    f"handoff conflict: expected revision {current['revision']}, got {revision}; "
+                    "re-read the latest handoff and merge before updating"
+                )
+            if db.execute(
+                "SELECT 1 FROM tasks WHERE claim IS NOT NULL AND instr(?, claim) > 0 LIMIT 1",
+                (summary,),
+            ).fetchone():
+                raise ConnectorError("remove the claim credential from the handoff summary")
+            receipt_obj = receipts.capture(self.project, self._storage_prefixes(), files)
+            receipt_json = json.dumps(receipt_obj, ensure_ascii=False)
+            db.execute(
+                "INSERT OR REPLACE INTO task_handoffs(task_id, revision, author, summary, receipt) "
+                "VALUES (?,?,?,?,?)",
+                (task_id, revision + 1, author, summary, receipt_json),
+            )
+            return dict(
+                task_id=task_id,
+                mode=mode,
+                revision=revision + 1,
+                author=author,
+                summary=summary,
+                receipt=receipts.report(self.project, receipt_obj, recheck=False),
+            )
+
+    def list_handoffs(self, limit: int | None = 50) -> list[dict]:
+        """List recorded handoff threads (both ad-hoc zero-friction and formal task handoffs)."""
+        with self.connect() as db:
+            query = (
+                "SELECT h.task_id, h.revision, h.author, h.summary, "
+                "CASE WHEN t.id IS NOT NULL THEN 'strict' ELSE 'ad-hoc' END AS mode "
+                "FROM task_handoffs h "
+                "LEFT JOIN tasks t ON t.id = h.task_id "
+                "ORDER BY h.rowid DESC"
+            )
+            rows = db.execute(
+                query if limit is None else query + " LIMIT ?",
+                () if limit is None else (limit,),
+            ).fetchall()
+        return [
+            dict(
+                task_id=r["task_id"],
+                mode=r["mode"],
+                revision=r["revision"],
+                author=r["author"],
+                summary_preview=r["summary"][:200],
+            )
+            for r in rows
+        ]
+
+    def record_memory_read(self, client: str | None, tool: str) -> None:
+        if client:
+            with self.connect() as db:
+                db.execute(
+                    "INSERT OR REPLACE INTO memory_reads VALUES(?,?,?)",
+                    (client, tool, datetime.now(timezone.utc).isoformat()),
+                )
+
+    def memory_reads(self) -> dict[str, dict[str, str]]:
+        with self.connect() as db:
+            return {
+                r["client"]: dict(tool=r["tool"], at=r["recorded_at"])
+                for r in db.execute("SELECT * FROM memory_reads")
+            }
+
+    def enqueue(
+        self,
+        title: str,
+        goal: str,
+        files: list[str],
+        acceptance: list[str],
+        request_id: str | None = None,
+    ) -> dict:
+        text(title, 160)
+        text(goal, 8000)
+        if not isinstance(files, list) or not 1 <= len(files) <= 30:
+            raise ConnectorError("1..30 existing evidence files required")
+        if not isinstance(acceptance, list) or not 1 <= len(acceptance) <= 20:
+            raise ConnectorError("1..20 acceptance conditions required")
+        for condition in acceptance:
+            text(condition, 500)
+        if request_id is not None:
+            text(request_id, 80)
+        specification = json.dumps(
+            dict(title=title, goal=goal, files=files, acceptance=acceptance),
+            ensure_ascii=False,
+            sort_keys=True,
+        )
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            previous = (
+                db.execute(
+                    "SELECT task_id, specification FROM submissions WHERE id=?",
+                    (request_id,),
+                ).fetchone()
+                if request_id is not None
+                else None
+            )
+            if previous:
+                if previous["specification"] != specification:
+                    raise ConnectorError("request ID already belongs to different task content")
+                task_id = previous["task_id"]
+            else:
+                manifest = build_manifest(str(self.project), files)
+                body = dict(
+                    project=str(self.project),
+                    title=title,
+                    goal=goal,
+                    files=files,
+                    acceptance=acceptance,
+                    baseline=manifest,
+                )
+                self._lock_git_head(body)
+                task_id = uuid.uuid4().hex
+                db.execute(
+                    "INSERT INTO tasks(id, state, body) VALUES (?, 'queued', ?)",
+                    (task_id, json.dumps(body, ensure_ascii=False)),
+                )
+                if request_id is not None:
+                    db.execute(
+                        "INSERT INTO submissions VALUES (?,?,?)",
+                        (request_id, task_id, specification),
+                    )
+        return self.get(task_id)
+
+    def get(self, task_id: str) -> dict:
+        """Project only public task fields, including for snapshots and CLI responses."""
+        return self._load_task(task_id, internal=False)
+
+    def _load_task(self, task_id: str, *, internal: bool) -> dict:
+        text(task_id, 64)
+        with self.connect() as db:
+            fields = "id, state, body, worker, result, review"
+            if internal:
+                fields += ", claim"
+            row = db.execute(f"SELECT {fields} FROM tasks WHERE id=?", (task_id,)).fetchone()
+        if row is None:
+            raise ConnectorError("unknown task")
+        item = dict(row)
+        for key in ("body", "result", "review"):
+            item[key] = json.loads(item[key]) if item[key] else None
+        return item
+
+    def propose_task(
+        self,
+        title: str,
+        goal: str,
+        files: list[str],
+        acceptance: list[str],
+        author: str = "worker",
+    ) -> dict:
+        """Draft a strict-mode task for human/controller approval (cannot be claimed until approved)."""
+        text(title, 160)
+        text(goal, 8000)
+        text(author, 100)
+        if not isinstance(files, list) or not 1 <= len(files) <= 30:
+            raise ConnectorError("1..30 existing evidence files required")
+        if not isinstance(acceptance, list) or not 1 <= len(acceptance) <= 20:
+            raise ConnectorError("1..20 acceptance conditions required")
+        for condition in acceptance:
+            text(condition, 500)
+        # Validate allowlisted files upfront via evidence.build_manifest (rejects secrets/traversal).
+        manifest = build_manifest(str(self.project), files)
+        body = dict(
+            project=str(self.project),
+            title=title,
+            goal=goal,
+            files=files,
+            acceptance=acceptance,
+            baseline=manifest,
+            proposed_by=author,
+            proposed_at=datetime.now(timezone.utc).isoformat(),
+        )
+        task_id = uuid.uuid4().hex
+        with self.connect() as db:
+            db.execute(
+                "INSERT INTO tasks(id, state, body) VALUES (?, 'draft', ?)",
+                (task_id, json.dumps(body, ensure_ascii=False)),
+            )
+        return self.get(task_id)
+
+    def approve_task(self, task_id: str, actor: str = "maintainer") -> dict:
+        """Controller-only: approve a drafted strict task and lock fresh SHA-256 baseline hashes."""
+        text(actor, 100)
+        item = self.get(task_id)
+        if item["state"] != "draft":
+            raise ConnectorError("only draft tasks can be approved")
+        body = dict(item["body"])
+        body["baseline"] = build_manifest(str(self.project), body["files"])
+        self._lock_git_head(body)
+        body["approved_by"] = actor
+        body["approved_at"] = datetime.now(timezone.utc).isoformat()
+        with self.connect() as db:
+            changed = db.execute(
+                "UPDATE tasks SET state='queued', body=? WHERE id=? AND state='draft'",
+                (json.dumps(body, ensure_ascii=False), task_id),
+            ).rowcount
+            if changed != 1:
+                raise ConnectorError("draft state changed")
+        return self.get(task_id)
+
+    def reject_draft(self, task_id: str, reason: str, actor: str = "maintainer") -> dict:
+        """Controller-only: reject and cancel a drafted strict task."""
+        text(reason, 1000)
+        text(actor, 100)
+        item = self.get(task_id)
+        if item["state"] != "draft":
+            raise ConnectorError("only draft tasks can be rejected")
+        review_payload = json.dumps(
+            dict(verdict="cancelled", independent_evidence=f"{actor}: {reason}"),
+            ensure_ascii=False,
+        )
+        with self.connect() as db:
+            changed = db.execute(
+                "UPDATE tasks SET state='cancelled', review=? WHERE id=? AND state='draft'",
+                (review_payload, task_id),
+            ).rowcount
+            if changed != 1:
+                raise ConnectorError("draft state changed")
+        return self.get(task_id)
+
+    def list_tasks(self, limit: int | None = 50, state: str | None = None) -> list[dict]:
+        with self.connect() as db:
+            if state is not None:
+                query = "SELECT id, state, body FROM tasks WHERE state=? ORDER BY rowid DESC"
+                params: tuple = (state,) if limit is None else (state, limit)
+            else:
+                query = "SELECT id, state, body FROM tasks ORDER BY rowid DESC"
+                params = () if limit is None else (limit,)
+            rows = db.execute(
+                query if limit is None else query + " LIMIT ?",
+                params,
+            ).fetchall()
+        return [
+            dict(id=r["id"], state=r["state"], title=json.loads(r["body"])["title"])
+            for r in rows
+        ]
+
+    def claim(self, task_id: str, worker: str) -> dict:
+        text(worker, 100)
+        item = self.get(task_id)
+        if not verify_manifest(str(self.project), item["body"]["baseline"])["ok"]:
+            raise ConnectorError("baseline changed; controller must enqueue a fresh task")
+        claim_token = uuid.uuid4().hex
+        with self.connect() as db:
+            changed = db.execute(
+                "UPDATE tasks SET state='running', worker=?, claim=? "
+                "WHERE id=? AND state='queued'",
+                (worker, claim_token, task_id),
+            ).rowcount
+            if changed != 1:
+                raise ConnectorError("task is not queued")
+        return dict(self.get(task_id), claim=claim_token)
+
+    def submit(self, task_id: str, claim: str, summary: str) -> dict:
+        text(summary)
+        item = self._load_task(task_id, internal=True)
+        if not claim or item["state"] != "running" or item["claim"] != claim:
+            raise ConnectorError("active claim required")
+        if claim in summary:
+            raise ConnectorError("remove the claim credential from the submission summary")
+        result = dict(
+            summary=summary,
+            manifest=build_manifest(str(self.project), item["body"]["files"]),
+        )
+        with self.connect() as db:
+            changed = db.execute(
+                "UPDATE tasks SET state='review', result=? "
+                "WHERE id=? AND state='running' AND claim=?",
+                (json.dumps(result, ensure_ascii=False), task_id, claim),
+            ).rowcount
+            if changed != 1:
+                raise ConnectorError("claim changed")
+        return self.get(task_id)
+
+    def review_checks(self, item: dict) -> dict:
+        """Recompute all acceptance checks for both CLI and programmatic review."""
+        body = item["body"]
+        manifest = (item.get("result") or {}).get("manifest")
+        baseline = {f["path"]: f["sha256"] for f in body["baseline"]["files"]}
+        try:
+            check = verify_manifest(self.project, manifest)
+        except (EvidenceError, OSError):
+            check = {"ok": False, "problems": [{"reason": "unreadable or invalid manifest"}]}
+        files = (manifest or {}).get("files", []) if isinstance(manifest, dict) else []
+        submitted = {f["path"]: f["sha256"] for f in files} if check["ok"] else {}
+        errors = []
+        if not check["ok"]:
+            errors.append("submitted evidence changed or is unverifiable")
+        elif baseline.keys() != submitted.keys():
+            errors.append("submitted paths differ from approved paths")
+        scope = git_state.review_scope(
+            self.project, self._storage_prefixes(), body, check_index=not errors,
+        )
+        if scope["state"] == "unavailable":
+            errors.append("Git scope check unavailable: " + scope["diagnostic"])
+        if scope.get("index_mismatches"):
+            errors.append(
+                "staged content differs from verified working files or has no regular index entry: "
+                + json.dumps(scope["index_mismatches"], ensure_ascii=False)
+                + ". Inspect git diff --cached and git diff, then reconcile the index before review."
+            )
+        if scope["outside"]:
+            errors.append("changes outside allowlist: " + json.dumps(scope["outside"], ensure_ascii=False))
+        return {
+            "integrity": check, "scope": scope, "errors": errors,
+            "changed_from_baseline": [p for p in submitted if submitted[p] != baseline.get(p)],
+        }
+
+    def review(self, task_id: str, verdict: str, evidence: str) -> dict:
+        if verdict not in ("accepted", "blocked"):
+            raise ConnectorError("invalid verdict")
+        text(evidence, 8000)
+        item = self.get(task_id)
+        if item["state"] != "review":
+            raise ConnectorError("task is not awaiting review")
+        if verdict == "accepted":
+            checks = self.review_checks(item)
+            if checks["errors"]:
+                raise ConnectorError("; ".join(checks["errors"]))
+        review_payload = json.dumps(
+            dict(verdict=verdict, independent_evidence=evidence),
+            ensure_ascii=False,
+        )
+        with self.connect() as db:
+            changed = db.execute(
+                "UPDATE tasks SET state=?, review=?, claim=NULL WHERE id=? AND state='review' "
+                "AND result=? AND body=?",
+                (verdict, review_payload, task_id, json.dumps(item["result"], ensure_ascii=False),
+                 json.dumps(item["body"], ensure_ascii=False)),
+            ).rowcount
+            if changed != 1:
+                raise ConnectorError("review state changed")
+        return self.get(task_id)
+
+    def _context_task(self, task_id: str) -> tuple[dict, str]:
+        item = self.get(task_id)
+        if item["state"] not in ("queued", "running", "review", "blocked"):
+            raise ConnectorError("context access requires an active task")
+        return item, item["body"]["title"] + "\n" + item["body"]["goal"]
+
+    def context_plan(self, task_id: str) -> dict:
+        _, task_text = self._context_task(task_id)
+        plan = plan_context(str(self.project), task_text)
+        return dict(plan, **self.context_history(task_id))
+
+    def context_history(self, task_id: str) -> dict:
+        """Read bounded audit metadata, including after a task has ended; never read sources."""
+        self.get(task_id)
+        with self.connect() as db:
+            db.execute("BEGIN")
+            loaded_total = db.execute(
+                "SELECT COUNT(*) FROM context_reads WHERE task_id=?", (task_id,)
+            ).fetchone()[0]
+            loaded = [
+                dict(row)
+                for row in db.execute(
+                    "SELECT * FROM context_reads WHERE task_id=? ORDER BY rowid DESC LIMIT 20",
+                    (task_id,),
+                )
+            ]
+        return dict(task_id=task_id, loaded=loaded, loaded_total=loaded_total, loaded_limit=20)
+
+    def context_read(
+        self,
+        task_id: str,
+        source: str,
+        source_sha256: str,
+        brief_sha256: str,
+    ) -> dict:
+        item, task_text = self._context_task(task_id)
+        result = load_source(
+            str(self.project),
+            task_text,
+            source,
+            source_sha256=source_sha256,
+            brief_sha256=brief_sha256,
+        )
+        if read_brief(str(self.project))["sha256"] != brief_sha256:
+            raise ConnectorError("project brief changed during context read")
+        read_id = uuid.uuid4().hex
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            current = db.execute(
+                "SELECT state, body FROM tasks WHERE id=?", (task_id,)
+            ).fetchone()
+            if (
+                current is None
+                or current["state"] not in ("queued", "running", "review", "blocked")
+                or current["body"] != json.dumps(item["body"], ensure_ascii=False)
+            ):
+                raise ConnectorError("task changed during context read")
+            db.execute(
+                "INSERT INTO context_reads VALUES (?,?,?,?,?,?,?)",
+                (
+                    read_id,
+                    task_id,
+                    result["source"],
+                    result["sha256"],
+                    result["brief_sha256"],
+                    result["bytes"],
+                    datetime.now(timezone.utc).isoformat(),
+                ),
+            )
+        return dict(result, task_id=task_id, read_id=read_id)
+
+    def recover(
+        self,
+        task_id: str,
+        reason: str,
+        action: str = "requeue",
+        expected_claim: str | None = None,
+    ) -> dict:
+        """Controller-only interrupt recovery for running or blocked tasks."""
+        if action not in ("requeue", "cancel"):
+            raise ConnectorError("invalid recovery action")
+        text(reason, 1000)
+        item = self._load_task(task_id, internal=True)
+        if expected_claim is not None and expected_claim != item["claim"]:
+            raise ConnectorError("claim changed; refresh before recovery")
+        if item["state"] not in ("running", "blocked"):
+            raise ConnectorError("only running or blocked tasks can be recovered")
+        body = dict(item["body"])
+        history = list(body.get("recovery_history") or [])
+        history.append(
+            {
+                "action": action,
+                "from_state": item["state"],
+                "previous_worker": item.get("worker"),
+                "previous_result": item.get("result"),
+                "previous_review": item.get("review"),
+                "reason": reason,
+                "at": datetime.now(timezone.utc).isoformat(),
+            }
+        )
+        body["recovery_history"] = history
+        body_json = json.dumps(body, ensure_ascii=False)
+        if action == "requeue":
+            if not verify_manifest(str(self.project), item["body"]["baseline"])["ok"]:
+                raise ConnectorError("baseline changed; controller must enqueue a fresh task")
+            with self.connect() as db:
+                changed = db.execute(
+                    "UPDATE tasks SET state='queued', body=?, worker=NULL, claim=NULL, "
+                    "result=NULL, review=NULL WHERE id=? AND state=? AND claim IS ? AND body=?",
+                    (
+                        body_json,
+                        task_id,
+                        item["state"],
+                        item["claim"],
+                        json.dumps(item["body"], ensure_ascii=False),
+                    ),
+                ).rowcount
+                if changed != 1:
+                    raise ConnectorError("task state changed")
+        else:
+            review_payload = json.dumps(
+                dict(verdict="cancelled", independent_evidence=reason),
+                ensure_ascii=False,
+            )
+            with self.connect() as db:
+                changed = db.execute(
+                    "UPDATE tasks SET state='cancelled', body=?, claim=NULL, review=? "
+                    "WHERE id=? AND state=? AND claim IS ? AND body=?",
+                    (
+                        body_json,
+                        review_payload,
+                        task_id,
+                        item["state"],
+                        item["claim"],
+                        json.dumps(item["body"], ensure_ascii=False),
+                    ),
+                ).rowcount
+                if changed != 1:
+                    raise ConnectorError("task state changed")
+        return self.get(task_id)
+
+    def handoff_snapshot(self) -> dict:
+        """Build a deterministic, SHA-256 verifiable handoff snapshot for the bound project."""
+        tasks = [self.get(item["id"]) for item in self.list_tasks(limit=None)]
+        counts: dict[str, int] = {}
+        for item in tasks:
+            st = item["state"]
+            counts[st] = counts.get(st, 0) + 1
+        lines = [
+            f"Project: {self.project}",
+            (
+                f"Tasks: queued={counts.get('queued', 0)} running={counts.get('running', 0)} "
+                f"review={counts.get('review', 0)} accepted={counts.get('accepted', 0)} "
+                f"blocked={counts.get('blocked', 0)} cancelled={counts.get('cancelled', 0)}"
+            ),
+            "Boundary: acceptance=controller_only",
+        ]
+        active = [t for t in tasks if t["state"] in ("queued", "running", "review", "blocked")]
+        if active:
+            lines.append("Active tasks:")
+            for task in active[:10]:
+                files_str = ", ".join(task["body"].get("files") or [])
+                lines.append(
+                    f"- [{task['state']}] {task['body']['title']} (id={task['id']}, files={files_str})"
+                )
+        else:
+            lines.append("Active tasks: none")
+        snapshot: dict = {
+            "schema": 1,
+            "project": str(self.project),
+            "generated_at": datetime.now(timezone.utc).isoformat(),
+            "capabilities": {
+                "acceptance": "controller_only",
+            },
+            "counts": counts,
+            "tasks": tasks,
+            "summary_text": "\n".join(lines),
+        }
+        for task in tasks:
+            manifest = (task.get("result") or {}).get("manifest") or task["body"]["baseline"]
+            try:
+                task["evidence_check"] = verify_manifest(str(self.project), manifest)
+            except EvidenceError:
+                task["evidence_check"] = {"ok": False, "problems": ["invalid evidence"]}
+        valid = sum(1 for task in tasks if task["evidence_check"]["ok"])
+        lines.append(
+            f"File evidence: {valid} verified / {len(tasks) - valid} changed or unverifiable"
+        )
+        for task in tasks:
+            if not task["evidence_check"]["ok"]:
+                lines.append(
+                    f"- Re-verify evidence: {task['id']} (recorded state: {task['state']})"
+                )
+        snapshot["summary_text"] = "\n".join(lines)
+        snapshot["sha256"] = hashlib.sha256(
+            json.dumps(
+                snapshot, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+            ).encode("utf-8")
+        ).hexdigest()
+        return snapshot

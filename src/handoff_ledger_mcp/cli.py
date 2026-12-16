@@ -1,0 +1,560 @@
+"""Command-line interface (`handoff-ledger-mcp` / short alias `hl`)."""
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+import sqlite3
+import sys
+
+from .evidence import EvidenceError
+from .git_state import diff_stat
+from .exchange import ConnectorError, Exchange
+from .memory_flow import MemoryFlow, MemoryFlowError
+from .memory_import import discover, import_selected
+from .server import serve
+
+STARTER_PROJECT_CONTEXT = """# Project Context
+
+Brief summary of this repository's purpose, architecture, and hard constraints.
+Keep the top summary concise so any AI coding agent understands the project immediately
+when calling `project_brief`.
+
+### match: architecture setup config
+- README.md
+- pyproject.toml
+
+### match: tests ci verification
+- tests/
+"""
+
+
+def _config_snippet(
+    project: Path | None,
+    agent: str,
+    client_format: str,
+    *,
+    exchange_dir: str | None = None,
+    memory_dir: str | None = None,
+    home: str | None = None,
+    installed: bool = False,
+    codex_batch: bool = False,
+) -> dict | str:
+    command = sys.executable if installed else "uvx"
+    args = ["-m", "handoff_ledger_mcp"] if installed else ["handoff-ledger-mcp"]
+    if project is not None:
+        args += ["--project", str(project)]
+    if exchange_dir:
+        args += ["--exchange-dir", exchange_dir]
+    if memory_dir:
+        args += ["--memory-dir", memory_dir]
+    if home:
+        args += ["--home", home]
+    args += ["serve", "--agent", agent]
+
+    if client_format == "codex":
+        quoted_args = ", ".join(json.dumps(item, ensure_ascii=False) for item in args)
+        permissions = ""
+        if codex_batch:
+            tools = ("handoff_status", "task_handoff", "task_propose")
+            permissions = f"enabled_tools = {json.dumps(tools)}\n" + "".join(
+                f'tools.{name}.approval_mode = "approve"\n' for name in tools
+            )
+        return (
+            "[mcp_servers.handoff_ledger]\n"
+            f"command = {json.dumps(command, ensure_ascii=False)}\n"
+            f"args = [{quoted_args}]\n"
+            f"{permissions}"
+        )
+    if client_format == "opencode":
+        return {
+            "mcp": {
+                "handoff-ledger": {
+                    "type": "local",
+                    "command": [command, *args],
+                    "enabled": True,
+                }
+            }
+        }
+    return {
+        "mcpServers": {
+            "handoff-ledger": {
+                "command": command,
+                "args": args,
+            }
+        }
+    }
+
+
+def _prompt(question: str) -> str:
+    try:
+        return input(question).strip()
+    except EOFError:
+        return ""
+
+
+def _approve_memory_entry(mf: MemoryFlow, entry_id: str, actor: str) -> dict:
+    entry = mf.get_entry(entry_id)
+    if entry is None:
+        raise MemoryFlowError(f"unknown entry_id: {entry_id}")
+    token = None
+    if entry["kind"] in ("decision", "agreement"):
+        token = mf.issue_grant(f"confirm:{entry_id}")["token"]
+    return mf.append_event(
+        actor=actor,
+        event_type="confirm",
+        kind=entry["kind"],
+        payload={},
+        entry_id=entry_id,
+        grant_token=token,
+    )
+
+
+def _preview_approval(exchange: Exchange, task: dict) -> None:
+    scope = exchange.approval_scope(task)
+    if scope["state"] == "unavailable":
+        raise ConnectorError("Cannot inspect draft scope: " + scope["diagnostic"])
+    if scope["state"] == "non_git":
+        print("  No Git repository. Review will check only listed file hashes.", file=sys.stderr)
+    if scope["outside"]:
+        print(
+            f"  WARNING [{task['id'][:8]}] Existing changes outside allowlist will block acceptance: "
+            + json.dumps(scope["outside"], ensure_ascii=False)
+            + ". Check git status or use a clean working tree before approval.",
+            file=sys.stderr,
+        )
+
+
+def _interactive_approve(
+    exchange: Exchange,
+    mf: MemoryFlow,
+    *,
+    actor: str,
+    auto_yes: bool = False,
+) -> dict:
+    drafts = [exchange.get(item["id"]) for item in exchange.list_tasks(state="draft")]
+    candidates = mf.query(stage="candidate", limit=50)["entries"]
+    summary = {
+        "project": str(exchange.project),
+        "tasks_approved": [],
+        "tasks_rejected": [],
+        "memories_approved": [],
+        "memories_rejected": [],
+    }
+    if not drafts and not candidates:
+        return summary
+
+    for task in drafts:
+        body = task["body"]
+        files_str = ", ".join(body.get("files") or [])
+        if not auto_yes:
+            print(f"\n[Draft Task] {body['title']} ({task['id'][:8]})", file=sys.stderr)
+            print(f"  Proposed by: {body.get('proposed_by', 'worker')}", file=sys.stderr)
+            print(f"  Allowlisted files: {files_str}", file=sys.stderr)
+            print(f"  Goal: {body['goal'][:200]}", file=sys.stderr)
+            for cond in body.get("acceptance") or []:
+                print(f"  - Accept: {cond}", file=sys.stderr)
+        _preview_approval(exchange, task)
+        choice = "y" if auto_yes else _prompt("  Approve & lock baseline SHA-256? [y]es / [n]o / [s]kip: ").lower()
+        if choice in ("y", "yes"):
+            exchange.approve_task(task["id"], actor=actor)
+            summary["tasks_approved"].append(task["id"])
+        elif choice in ("n", "no"):
+            reason = "rejected in hl approve" if auto_yes else (_prompt("  Rejection reason: ") or "rejected")
+            exchange.reject_draft(task["id"], reason=reason, actor=actor)
+            summary["tasks_rejected"].append(task["id"])
+
+    for entry in candidates:
+        if auto_yes:
+            choice = "y"
+        else:
+            print(
+                f"\n[Candidate Memory · {entry['kind']}] {entry.get('title') or '(untitled)'} ({entry['id'][:8]})",
+                file=sys.stderr,
+            )
+            print(f"  Body: {(entry.get('body') or '')[:240]}", file=sys.stderr)
+            choice = _prompt("  Approve into active project memory? [y]es / [n]o / [s]kip: ").lower()
+        if choice in ("y", "yes"):
+            _approve_memory_entry(mf, entry["id"], actor=actor)
+            summary["memories_approved"].append(entry["id"])
+        elif choice in ("n", "no"):
+            mf.append_event(
+                actor=actor,
+                event_type="reject",
+                kind=entry["kind"],
+                payload={"reason": "rejected in hl approve"},
+                entry_id=entry["id"],
+            )
+            summary["memories_rejected"].append(entry["id"])
+    return summary
+
+
+def _show_review(exchange: Exchange, task: dict, checks: dict) -> None:
+    def show(line: str) -> None:
+        print(line, file=sys.stderr)
+
+    body = task["body"]
+    scope = checks["scope"]
+    show(f"\n[Review Task] {body['title']} ({task['id'][:8]})")
+    show(f"  Worker: {task.get('worker')}")
+    show(f"  Summary: {(task.get('result') or {}).get('summary', '')[:240]}")
+    for condition in body["acceptance"]:
+        show(f"  Check manually: {condition}")
+    approved = [f["path"] for f in body["baseline"]["files"]]
+    show(f"  Approved files ({len(approved)}): {', '.join(approved)}")
+    if checks["integrity"]["ok"]:
+        show(f"  SHA-256 matches submission: {checks['integrity']['checked']} files")
+        paths = checks["changed_from_baseline"]
+        show(f"  Changed since approval ({len(paths)}): {', '.join(paths) or 'none'}")
+    else:
+        for issue in checks["integrity"]["problems"]:
+            show(f"  SHA-256 NOT VERIFIED: {issue.get('path', '')} {issue['reason']}")
+    if scope["state"] == "non_git":
+        show("  No Git repository. Only the approved file hashes can be checked.")
+    elif scope["state"] in ("checked", "legacy"):
+        if scope["state"] == "legacy":
+            show("  Legacy task without a Git baseline. Only current changes are visible.")
+        for key in ("staged", "unstaged", "untracked", "committed"):
+            paths = scope[key]
+            show(f"  {key.title()} ({len(paths)}): " + json.dumps(paths, ensure_ascii=False))
+        for staged in (True, False):
+            stat = diff_stat(exchange.project, approved, staged=staged)
+            if stat:
+                label = "staged" if staged else "unstaged"
+                show(f"  Git diff --stat ({label}, approved paths):\n{stat}")
+    for error in checks["errors"]:
+        show(f"  ACCEPTANCE BLOCKED: {error}")
+
+
+def _interactive_review(exchange: Exchange, *, auto_yes: bool = False) -> dict:
+    pending = [exchange.get(item["id"]) for item in exchange.list_tasks(state="review", limit=None)]
+    summary = {
+        "project": str(exchange.project), "accepted": [], "blocked": [],
+        "skipped": [], "issues": {},
+    }
+    for task in pending:
+        task_id = task["id"]
+        checks = exchange.review_checks(task)
+        if checks["errors"]:
+            summary["issues"][task_id] = checks["errors"]
+        if auto_yes:
+            choice = "s" if checks["errors"] else "y"
+        else:
+            _show_review(exchange, task, checks)
+            options = "[n] block / [s] skip" if checks["errors"] else "[y] accept / [n] block / [s] skip"
+            choice = _prompt(f"  Verdict? {options}: ").lower()
+        if choice in ("y", "yes") and not checks["errors"]:
+            note = "" if auto_yes else _prompt("  Acceptance note (Enter for default): ")
+            exchange.review(task_id, "accepted", note or "Accepted via hl review (SHA-256 verified)")
+            summary["accepted"].append(task_id)
+        elif choice in ("n", "no"):
+            reason = _prompt("  Block reason: ") or "Blocked via hl review"
+            exchange.review(task_id, "blocked", reason)
+            summary["blocked"].append(task_id)
+        else:
+            summary["skipped"].append(task_id)
+    return summary
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="handoff-ledger-mcp",
+        description=(
+            "Cross-agent MCP server (also available via short alias `hl`) for auto-verified "
+            "Quick Mode handoffs and opt-in Strict Mode SHA-256 task ledgers."
+        ),
+    )
+    parser.add_argument(
+        "--project",
+        default=None,
+        help="Pin to a specific project directory (omit to auto-detect nearest Git root from cwd)",
+    )
+    parser.add_argument(
+        "--exchange-dir",
+        default=None,
+        help="Project-relative task exchange directory (default: .handoff-ledger)",
+    )
+    parser.add_argument(
+        "--memory-dir",
+        default=None,
+        help="Project-relative flowing memory directory (default: .handoff-ledger/memory)",
+    )
+    parser.add_argument(
+        "--home",
+        default=None,
+        help="User-level home directory for private notes and shared pools (default: ~/.handoff-ledger)",
+    )
+
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_serve = sub.add_parser("serve", help="Run the stdio MCP server for an AI coding client")
+    p_serve.add_argument(
+        "--agent",
+        default=None,
+        help="Client identifier (e.g. claude-code, codex, opencode, gemini-cli) for private notes and attribution",
+    )
+
+    p_init = sub.add_parser("init", help="Initialize a starter PROJECT_CONTEXT.md and storage directories")
+    p_init.add_argument("--force", action="store_true", help="Overwrite existing PROJECT_CONTEXT.md")
+
+    p_config = sub.add_parser(
+        "config",
+        help="Print ready-to-paste MCP configuration (global one-time config by default; pass --project to pin)",
+    )
+    p_config.add_argument(
+        "--installed", action="store_true",
+        help="Use the current Python installation instead of downloading via uvx",
+    )
+    p_config.add_argument(
+        "--codex-batch", action="store_true",
+        help="Opt in to unattended Codex status, handoff and draft tools only (generates TOML)",
+    )
+    p_config.add_argument("--agent", help="Agent identifier (default: claude-code, or codex for TOML)")
+    p_config.add_argument(
+        "--format",
+        dest="client_format",
+        choices=["claude-code", "cursor", "gemini-cli", "codex", "opencode", "generic"],
+        default="claude-code",
+        help="Client configuration format (default: claude-code)",
+    )
+
+    sub.add_parser("status", help="List active handoff threads and formal tasks for the bound project")
+
+    p_approve = sub.add_parser(
+        "approve",
+        help="Approve drafted strict tasks (and candidate memories) interactively or by --task ID",
+    )
+    p_approve.add_argument("--task", default=None, help="Approve a specific draft task ID non-interactively")
+    p_approve.add_argument("--actor", default="maintainer")
+    p_approve.add_argument("-y", "--yes", action="store_true", help="Approve all pending drafts and candidates without prompting")
+
+    p_enqueue = sub.add_parser("enqueue", help="Directly enqueue a strict task with allowlisted files and acceptance criteria")
+    p_enqueue.add_argument("--spec", default=None, help="Path to UTF-8 JSON task spec file")
+    p_enqueue.add_argument("--title", default=None, help="Task title (when not using --spec)")
+    p_enqueue.add_argument("--goal", default=None, help="Task goal (when not using --spec)")
+    p_enqueue.add_argument("--file", dest="files", action="append", help="Allowlisted project-relative file (repeatable)")
+    p_enqueue.add_argument("--accept", dest="acceptance", action="append", help="Acceptance condition (repeatable)")
+    p_enqueue.add_argument("--request-id", default=None, help="Optional idempotency key")
+
+    p_claim = sub.add_parser("claim", help="Atomically claim a queued task")
+    p_claim.add_argument("--task", required=True)
+    p_claim.add_argument("--worker", required=True)
+
+    p_submit = sub.add_parser("submit", help="Submit a claimed task with fresh file evidence hashes")
+    p_submit.add_argument("--task", required=True)
+    p_submit.add_argument("--claim", required=True)
+    p_submit.add_argument("--summary", required=True)
+
+    p_review = sub.add_parser(
+        "review",
+        help="Independently accept or block submitted tasks (interactive if --task is omitted)",
+    )
+    p_review.add_argument("--task", default=None, help="Specific task ID to review non-interactively")
+    p_review.add_argument("--verdict", choices=["accepted", "blocked"], default=None)
+    p_review.add_argument("--evidence", default=None)
+    p_review.add_argument("-y", "--yes", action="store_true", help="Accept passing tasks. Print JSON and exit 3 if any are skipped")
+
+    p_recover = sub.add_parser("recover", help="Requeue or cancel a running/blocked task")
+    p_recover.add_argument("--task", required=True)
+    p_recover.add_argument("--action", choices=["requeue", "cancel"], default="requeue")
+    p_recover.add_argument("--reason", required=True)
+
+    sub.add_parser("handoff", help="Export a deterministic, SHA-256 verifiable project handoff snapshot")
+
+    p_mem = sub.add_parser("memory", help="Inspect, import, approve, or pin project flowing memory")
+    mem_sub = p_mem.add_subparsers(dest="memory_command", required=True)
+
+    mem_sub.add_parser("discover", help="Discover memory/instruction files from Claude, Codex, OpenCode, Cursor, etc.")
+
+    p_mem_import = mem_sub.add_parser("import", help="Import discovered agent memory files as candidates")
+    p_mem_import.add_argument("paths", nargs="*", help="Discovered paths to import (omit with --all to import all)")
+    p_mem_import.add_argument("--all", action="store_true", help="Import all discovered project sources")
+
+    p_mem_list = mem_sub.add_parser("list", help="Query project memory entries")
+    p_mem_list.add_argument("--stage", default=None, help="Filter by stage (candidate, active, rejected, etc.)")
+    p_mem_list.add_argument("--query", default="", help="Full-text search query")
+    p_mem_list.add_argument("--limit", type=int, default=20)
+
+    p_mem_approve = mem_sub.add_parser("approve", help="Approve (confirm) a candidate memory entry into active stage")
+    p_mem_approve.add_argument("entry_id")
+    p_mem_approve.add_argument("--actor", default="maintainer")
+
+    p_mem_reject = mem_sub.add_parser("reject", help="Reject a candidate memory entry")
+    p_mem_reject.add_argument("entry_id")
+    p_mem_reject.add_argument("--reason", default="rejected by maintainer")
+    p_mem_reject.add_argument("--actor", default="maintainer")
+
+    p_mem_pin = mem_sub.add_parser("pin", help="Pin an active memory entry so it appears in project_brief")
+    p_mem_pin.add_argument("entry_id")
+    p_mem_pin.add_argument("--actor", default="maintainer")
+
+    p_mem_unpin = mem_sub.add_parser("unpin", help="Unpin a pinned memory entry")
+    p_mem_unpin.add_argument("entry_id")
+    p_mem_unpin.add_argument("--actor", default="maintainer")
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        if args.command == "config":
+            pinned_project = (
+                Path(args.project).expanduser().resolve()
+                if args.project is not None and str(args.project).strip() not in ("", "auto")
+                else None
+            )
+            if args.codex_batch and args.client_format != "codex":
+                raise ConnectorError("--codex-batch requires --format codex")
+            snippet = _config_snippet(
+                pinned_project,
+                args.agent or ("codex" if args.client_format == "codex" else "claude-code"),
+                args.client_format,
+                exchange_dir=args.exchange_dir,
+                memory_dir=args.memory_dir,
+                home=args.home,
+                installed=args.installed,
+                codex_batch=args.codex_batch,
+            )
+            if isinstance(snippet, str):
+                print(snippet, end="")
+            else:
+                print(json.dumps(snippet, ensure_ascii=False, indent=2))
+            return 0
+
+        exchange = Exchange(
+            args.project,
+            exchange_dir=args.exchange_dir,
+            memory_dir=args.memory_dir,
+        )
+        if args.command == "serve":
+            serve(exchange, client=args.agent, home=args.home)
+            return 0
+
+        if args.command == "init":
+            brief_path = exchange.project / "PROJECT_CONTEXT.md"
+            created = False
+            if args.force or not brief_path.exists():
+                brief_path.write_text(STARTER_PROJECT_CONTEXT, encoding="utf-8", newline="\n")
+                created = True
+            mf = MemoryFlow(str(exchange.project), memory_dir=exchange.memory_dir_name)
+            result = {
+                "project": str(exchange.project),
+                "exchange_dir": str(exchange.directory),
+                "memory_dir": str(mf.root),
+                "brief_path": str(brief_path),
+                "brief_created": created,
+            }
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+            return 0
+
+        if args.command == "status":
+            result = dict(
+                project=str(exchange.project),
+                handoffs=exchange.list_handoffs(),
+                tasks=exchange.list_tasks(),
+            )
+        elif args.command == "approve":
+            mf = MemoryFlow(str(exchange.project), memory_dir=exchange.memory_dir_name)
+            if args.task:
+                _preview_approval(exchange, exchange.get(args.task))
+                result = exchange.approve_task(args.task, actor=args.actor)
+            else:
+                result = _interactive_approve(exchange, mf, actor=args.actor, auto_yes=args.yes)
+        elif args.command == "enqueue":
+            if args.spec:
+                with open(args.spec, encoding="utf-8-sig") as source:
+                    payload = json.load(source)
+                result = exchange.enqueue(**payload)
+            else:
+                if not args.title or not args.goal or not args.files or not args.acceptance:
+                    raise ConnectorError(
+                        "provide either --spec or all of --title, --goal, --file, and --accept"
+                    )
+                result = exchange.enqueue(
+                    title=args.title,
+                    goal=args.goal,
+                    files=args.files,
+                    acceptance=args.acceptance,
+                    request_id=args.request_id,
+                )
+        elif args.command == "claim":
+            result = exchange.claim(args.task, args.worker)
+        elif args.command == "submit":
+            result = exchange.submit(args.task, args.claim, args.summary)
+        elif args.command == "review":
+            if args.task:
+                if not args.verdict or not args.evidence:
+                    raise ConnectorError("--verdict and --evidence are required when --task is given")
+                result = exchange.review(args.task, args.verdict, args.evidence)
+            else:
+                result = _interactive_review(exchange, auto_yes=args.yes)
+        elif args.command == "recover":
+            result = exchange.recover(args.task, args.reason, action=args.action)
+        elif args.command == "handoff":
+            result = exchange.handoff_snapshot()
+        elif args.command == "memory":
+            mf = MemoryFlow(str(exchange.project), memory_dir=exchange.memory_dir_name)
+            if args.memory_command == "discover":
+                result = {"project": str(exchange.project), "sources": discover(exchange.project)}
+            elif args.memory_command == "import":
+                selected = (
+                    [s["path"] for s in discover(exchange.project)]
+                    if args.all
+                    else list(args.paths)
+                )
+                result = import_selected(mf, selected)
+            elif args.memory_command == "list":
+                result = mf.query(stage=args.stage, q=args.query, limit=args.limit)
+            elif args.memory_command == "approve":
+                result = _approve_memory_entry(mf, args.entry_id, actor=args.actor)
+            elif args.memory_command == "reject":
+                entry = mf.get_entry(args.entry_id)
+                if entry is None:
+                    raise MemoryFlowError(f"unknown entry_id: {args.entry_id}")
+                result = mf.append_event(
+                    actor=args.actor,
+                    event_type="reject",
+                    kind=entry["kind"],
+                    payload={"reason": args.reason},
+                    entry_id=args.entry_id,
+                )
+            elif args.memory_command == "pin":
+                entry = mf.get_entry(args.entry_id)
+                if entry is None:
+                    raise MemoryFlowError(f"unknown entry_id: {args.entry_id}")
+                result = mf.append_event(
+                    actor=args.actor,
+                    event_type="pin",
+                    kind=entry["kind"],
+                    payload={},
+                    entry_id=args.entry_id,
+                )
+            elif args.memory_command == "unpin":
+                entry = mf.get_entry(args.entry_id)
+                if entry is None:
+                    raise MemoryFlowError(f"unknown entry_id: {args.entry_id}")
+                result = mf.append_event(
+                    actor=args.actor,
+                    event_type="unpin",
+                    kind=entry["kind"],
+                    payload={},
+                    entry_id=args.entry_id,
+                )
+            else:
+                raise ConnectorError("unknown memory subcommand")
+        else:
+            raise ConnectorError("unknown command")
+
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        if args.command == "review" and args.yes and not args.task and result["skipped"]:
+            return 3
+        return 0
+    except (ValueError, OSError, sqlite3.Error, EvidenceError, MemoryFlowError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

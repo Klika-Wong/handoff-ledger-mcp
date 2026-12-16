@@ -1,0 +1,123 @@
+name: Publish to PyPI
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Check the release tag, registry metadata and package version
+        run: |
+          python - <<'PY'
+          import json, os, pathlib, tomllib
+          server = json.loads(pathlib.Path("server.json").read_text())
+          project = tomllib.loads(pathlib.Path("pyproject.toml").read_text())["project"]
+          assert server["version"] == project["version"] == server["packages"][0]["version"]
+          assert server["packages"][0]["identifier"] == project["name"]
+          assert os.environ["GITHUB_REF_NAME"] == "v" + project["version"]
+          assert "mcp-name: " + server["name"] + " " in pathlib.Path("README.md").read_text()
+          PY
+
+      - name: Install build tools
+        run: python -m pip install --upgrade pip build twine
+
+      - name: Build sdist and wheel
+        run: python -m build
+
+      - name: Check distributions
+        run: twine check --strict dist/*
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: python-package-distributions
+          path: dist/
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+    environment:
+      name: pypi
+      url: https://pypi.org/p/handoff-ledger-mcp
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: python-package-distributions
+          path: dist/
+
+      - name: Publish to PyPI via Trusted Publishing
+        uses: pypa/gh-action-pypi-publish@release/v1
+
+  verify:
+    needs: publish
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Verify the public package and the registry ownership marker
+        run: |
+          python - <<'PY'
+          import json, os, time, urllib.request
+          from pathlib import Path
+          server = json.loads(Path("server.json").read_text())
+          version = server["version"]
+          assert os.environ["GITHUB_REF_NAME"] == "v" + version
+          for attempt in range(12):
+              try:
+                  with urllib.request.urlopen(f"https://pypi.org/pypi/handoff-ledger-mcp/{version}/json", timeout=15) as response:
+                      data = json.load(response)
+                  assert {item["packagetype"] for item in data["urls"]} >= {"sdist", "bdist_wheel"}
+                  assert "mcp-name: " + server["name"] + " " in data["info"]["description"]
+                  break
+              except (OSError, AssertionError):
+                  if attempt == 11:
+                      raise
+                  time.sleep(10)
+          PY
+          python -m pip install --no-cache-dir --index-url https://pypi.org/simple "handoff-ledger-mcp==${GITHUB_REF_NAME#v}"
+          hl --help
+          python -I examples/handoff_demo.py
+
+  register:
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      MCP_PUBLISHER_VERSION: v1.8.1
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6
+      - name: Verify the official Linux publisher
+        run: |
+          set -euo pipefail
+          base="https://github.com/modelcontextprotocol/registry"
+          file=mcp-publisher_linux_amd64.tar.gz
+          for asset in "$file" "$file.sigstore.json"; do
+            curl -fsSL --retry 3 "$base/releases/download/$MCP_PUBLISHER_VERSION/$asset" -o "$asset"
+          done
+          cosign verify-blob --bundle "$file.sigstore.json" \
+            --certificate-identity "$base/.github/workflows/release.yml@refs/tags/$MCP_PUBLISHER_VERSION" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com "$file"
+          tar xzf "$file" mcp-publisher
+      - name: Register the verified package with the official MCP Registry
+        run: |
+          ./mcp-publisher login github-oidc
+          ./mcp-publisher publish
