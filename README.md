@@ -33,12 +33,16 @@ The only direct Python dependency is the official MCP SDK (`>=1.30.0,<3`). No Do
 
 ## Which clients have been tested?
 
+I tested all five configurations on one Windows machine. The table distinguishes running the server from a snippet, connecting inside a client and completing a handoff with a model.
+
 | Client | What I verified on Windows |
 |---|---|
 | Claude Code 2.1.335 ↔ Codex CLI 0.178.0-alpha.5 | Handoffs in both directions, changed files and stale writes. Codex drafted a task. Claude Code claimed it, edited the approved files and submitted the result. Approval and review ran in the terminal. |
-| OpenCode, Gemini CLI, Cursor | I parsed each generated configuration, started the server and completed the MCP handshake. End-to-end tests inside these clients are still pending. |
+| OpenCode CLI 2.4.2 | The client reported a connected server in `mcp list`. The model request failed before it could read a handoff. |
+| Gemini CLI 0.72.1 | The client reported a connected server in `mcp list`. The model request stopped before calling a tool. |
+| Cursor | I started the server from the generated configuration and verified the MCP handshake. Cursor was unavailable on this machine, so testing inside the editor is still pending. |
 
-Claude Code used WorkBuddy’s `hy4flash-free` through a compatible gateway. Codex used `gpt-6.2-astra`. Native Anthropic sign-in was outside this test. Keep your own client’s model settings.
+Claude Code used WorkBuddy’s `hy4flash-free` through a compatible gateway. Codex used `gpt-6.2-astra`. Native Anthropic sign-in was outside this test. Keep your own client’s model settings. Once connected, ask the agent to call `handoff_status` to check that the model can use the tools.
 
 **Using another client?** I have access to a limited set of coding agents and environments, so I can’t test every harness myself. Tell me about yours in [GitHub Issues](https://github.com/Klika-Wong/handoff-ledger-mcp/issues). Include the client version, operating system and the two tools you want to connect. Working configurations and pull requests are welcome. If something failed, add a short reproduction and what you expected to see. Remove secrets, private paths and project content before posting.
 

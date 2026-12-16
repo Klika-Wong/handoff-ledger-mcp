@@ -33,12 +33,16 @@ python examples/handoff_demo.py
 
 ## 客户端实测范围
 
+下面五种配置都在同一台 Windows 电脑上跑过。下表分别说明哪些只验证了配置，哪些已经在客户端内连上服务，哪些还完成了真实交接。
+
 | 客户端 | 在 Windows 上验证了什么 |
 |---|---|
 | Claude Code 2.1.335 ↔ Codex CLI 0.178.0-alpha.5 | 双向读写交接，识别文件变化，拒绝旧版本覆盖。Codex 起草工单，Claude Code 领单、修改并提交，终端完成审批和验收。 |
-| OpenCode、Gemini CLI、Cursor | 已解析生成的配置，并按配置启动服务、完成 MCP 握手。尚未在这三个客户端内跑完整交接。 |
+| OpenCode CLI 2.4.2 | 客户端的 `mcp list` 显示已连接。本次模型请求未能调用交接工具，尚未验证完整交接。 |
+| Gemini CLI 0.72.1 | 客户端的 `mcp list` 显示已连接。本次模型请求在调用工具前停止，尚未验证完整交接。 |
+| Cursor | 用生成的配置启动服务并完成 MCP 握手。本机未找到 Cursor，尚未在编辑器内验证。 |
 
-这次 Claude Code 通过兼容网关使用 WorkBuddy 的 `hy4flash-free`，Codex 使用 `gpt-6.2-astra`。这次没有验证 Anthropic 原生登录。你可以继续用自己客户端已有的模型配置。
+这次 Claude Code 通过兼容网关使用 WorkBuddy 的 `hy4flash-free`，Codex 使用 `gpt-6.2-astra`。这次没有验证 Anthropic 原生登录。你可以继续用自己客户端已有的模型配置。客户端显示已连接后，试着让助手调用 `handoff_status`，确认模型也能实际调用工具。
 
 **用的是其他客户端？** 我手头能用的 AI 编程助手和运行环境有限，暂时无法逐一适配所有客户端（harness）。欢迎在 [GitHub Issues](https://github.com/Klika-Wong/handoff-ledger-mcp/issues) 告诉我你用的工具、版本、系统，以及想在哪两个工具间接力。跑通了也欢迎分享配置或提 PR。遇到问题时请附上预期结果、实际现象和最短复现步骤，贴出前先删去密钥、私人路径和项目内容。
 
