@@ -1,22 +1,6 @@
-[English](https://github.com/Klika-Wong/handoff-ledger-mcp/blob/main/README.md) · **简体中文**
+[返回首页](https://github.com/Klika-Wong/handoff-ledger-mcp/blob/main/README.md) · [English](https://github.com/Klika-Wong/handoff-ledger-mcp/blob/main/docs/guide.en.md)
 
-# handoff-ledger-mcp
-
-**换个 AI 接着写代码，先看看交接后哪些文件变了。**
-
-上一个助手说「TTL 设为 60，接下来检查测试」。你切换工具时，另一个窗口把 60 改成了 90。两次改动都没提交，交接摘要也还是第 1 版。新助手该先看哪里？
-
-```text
-auth-fix · revision 1
-changed     src/auth.py
-unchanged   src/test_auth.py
-```
-
-先重读 `src/auth.py`。写交接时，这个本地 MCP 服务给清单内的文件记录 SHA-256 指纹。下一个助手读同一话题时，服务会重新核对，告诉它哪些文件和**交接那一刻**不同。具体改了什么，仍需查看代码或 Git 差异。
-
-**日常交接**只要一条摘要。**需要验收**时，再指定允许修改的文件，由你在终端批准和验收。两种方式都使用同一份本地账本，两个客户端需要打开同一个工作目录。
-
-[先跑演示](#不用-ai-账号先跑一次演示) · [客户端实测](#客户端实测范围) · [第一次交接](#第一次轻交接) · [严控验收](#按需开启严控验收)
+# 客户端接入与验收手册
 
 ## 不用 AI 账号，先跑一次演示
 
@@ -30,21 +14,6 @@ python examples/handoff_demo.py
 脚本在临时 Git 仓库里启动两个独立的 MCP stdio 进程，在两次会话之间修改一个文件。看到 `"changed": ["src/auth.py"]` 和 `PASS` 就说明交接成功。演示不会改动你的业务代码或客户端配置。
 
 唯一直接依赖的 Python 包是官方 MCP SDK（`>=1.30.0,<3`）。无需 Docker、向量数据库或 Embedding API。
-
-## 客户端实测范围
-
-下面五种配置都在同一台 Windows 电脑上跑过。下表分别说明哪些只验证了配置，哪些已经在客户端内连上服务，哪些还完成了真实交接。
-
-| 客户端 | 在 Windows 上验证了什么 |
-|---|---|
-| Claude Code 2.1.335 ↔ Codex CLI 0.178.0-alpha.5 | 双向读写交接，识别文件变化，拒绝旧版本覆盖。Codex 起草工单，Claude Code 领单、修改并提交，终端完成审批和验收。 |
-| OpenCode CLI 2.4.2 | 客户端的 `mcp list` 显示已连接。本次模型请求未能调用交接工具，尚未验证完整交接。 |
-| Gemini CLI 0.72.1 | 客户端的 `mcp list` 显示已连接。本次模型请求在调用工具前停止，尚未验证完整交接。 |
-| Cursor | 用生成的配置启动服务并完成 MCP 握手。本机未找到 Cursor，尚未在编辑器内验证。 |
-
-这次 Claude Code 通过兼容网关使用 WorkBuddy 的 `hy4flash-free`，Codex 使用 `gpt-6.2-astra`。这次没有验证 Anthropic 原生登录。你可以继续用自己客户端已有的模型配置。客户端显示已连接后，试着让助手调用 `handoff_status`，确认模型也能实际调用工具。
-
-**用的是其他客户端？** 我手头能用的 AI 编程助手和运行环境有限，暂时无法逐一适配所有客户端（harness）。欢迎在 [GitHub Issues](https://github.com/Klika-Wong/handoff-ledger-mcp/issues) 告诉我你用的工具、版本、系统，以及想在哪两个工具间接力。跑通了也欢迎分享配置或提 PR。遇到问题时请附上预期结果、实际现象和最短复现步骤，贴出前先删去密钥、私人路径和项目内容。
 
 ## 连接两个客户端
 

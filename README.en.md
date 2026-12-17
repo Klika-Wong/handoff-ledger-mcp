@@ -1,0 +1,112 @@
+[简体中文](https://github.com/Klika-Wong/handoff-ledger-mcp/blob/main/README.md) · **English**
+
+<p align="center"><img src="https://raw.githubusercontent.com/Klika-Wong/handoff-ledger-mcp/main/docs/readme/logo.png" width="76" height="76" alt="Handoff Ledger"></p>
+
+# Handoff Ledger MCP [![Tweet this](https://img.shields.io/badge/Tweet_this-111111?logo=x&logoColor=white)](https://twitter.com/intent/tweet?text=Switch%20from%20Claude%20Code%20to%20Codex%20and%20see%20which%20files%20changed%20since%20the%20handoff.%20Leave%20a%20short%20note%20for%20everyday%20work%2C%20or%20approve%20the%20scope%20and%20review%20the%20changes%20yourself.&url=https%3A%2F%2Fgithub.com%2FKlika-Wong%2Fhandoff-ledger-mcp)
+
+**Switch from Claude Code to Codex and see which files changed since the handoff. Leave a short note for everyday work, or approve the scope and review the changes yourself.**
+
+[![CI](https://github.com/Klika-Wong/handoff-ledger-mcp/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Klika-Wong/handoff-ledger-mcp/actions/workflows/ci.yml)
+[![PyPI](https://img.shields.io/pypi/v/handoff-ledger-mcp)](https://pypi.org/project/handoff-ledger-mcp/)
+[![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-176B55)](https://github.com/Klika-Wong/handoff-ledger-mcp/blob/main/pyproject.toml)
+[![MIT License](https://img.shields.io/badge/License-MIT-blue)](https://github.com/Klika-Wong/handoff-ledger-mcp/blob/main/LICENSE)
+
+[Download ZIP](https://github.com/Klika-Wong/handoff-ledger-mcp/archive/refs/heads/main.zip) · [Quick start](#quick-start) · [Client setup](https://github.com/Klika-Wong/handoff-ledger-mcp/blob/main/docs/guide.en.md) · [Tested clients](#tested-clients)
+
+![Agent B sees that src/auth.py changed while the test stayed the same](https://raw.githubusercontent.com/Klika-Wong/handoff-ledger-mcp/main/docs/readme/walkthrough.gif)
+
+*About 10 seconds. Illustrated from a real demo run with two MCP processes in a temporary Git repository. No AI account required.*
+
+## Which file should the next agent read first?
+
+Claude Code leaves a note saying “TTL is 60. Check the tests next.” Before Codex opens the project, you change 60 to 90 in another editor. Neither edit has been committed. The note still says 60.
+
+When Codex reads that same note, it sees **`src/auth.py` changed and `src/test_auth.py` stayed the same**. It can open the first file to check the new value. Git shows the actual diff. The SHA-256 receipt tells you which files differ from the moment the note was written.
+
+Open **the same working directory** in both clients. One call to `task_handoff` saves a note and fingerprints files discovered through Git. Reading by topic checks those paths again. If two agents update the same note, the server rejects a stale revision. [Handoff implementation](https://github.com/Klika-Wong/handoff-ledger-mcp/blob/main/src/handoff_ledger_mcp/exchange.py) · [Receipt fields](https://github.com/Klika-Wong/handoff-ledger-mcp/blob/main/docs/guide.en.md#troubleshooting-and-reference)
+
+## Approve the scope and review the delivery
+
+Suppose you want to change the TTL to 120 and allow edits only to the implementation and its test. Ask an agent to draft the file list and acceptance criteria with `task_propose`. Run `hl approve` in the repository and press **y** to capture the baseline. Once the worker claims, edits and submits, run `hl review` for hashes and Git diff statistics. Inspect the code and run your tests. Press **y** to accept, **n** to block or **s** to defer. You can do this without copying a task ID.
+
+In one test we deliberately staged 121 while leaving 120 in the working tree. Review caught the mismatch even though the working file matched the delivery receipt. Review never stages, commits or restores files for you. Restrict the agent’s terminal access separately if only a human should approve tasks. [Review checks](https://github.com/Klika-Wong/handoff-ledger-mcp/blob/main/src/handoff_ledger_mcp/git_state.py)
+
+## Choose what the next agent sees
+
+Agents can propose **project decisions** for you to approve and share. **Working notes** are partitioned by project and client name. Start with `project_brief`, then search project memory or expand a summary. Context tiers 0–3 keep references back to the original text.
+
+Project data lives in `.handoff-ledger/` by default, backed by SQLite FTS5 and JSONL. Python and the official MCP SDK are enough. No Docker, vector database or embedding API is required. Receipts store hashes and metadata. Notes and summaries are plain text, so keep secrets out of them.
+
+## Quick start
+
+Use Git and a Python 3.10+ virtual environment with SQLite FTS5. To reproduce the walkthrough, unzip the source archive and run these commands next to `pyproject.toml`.
+
+```sh
+python -m pip install .
+python examples/handoff_demo.py
+```
+
+Look for `"changed": ["src/auth.py"]` and `PASS`. For a tools-only install, run `python -m pip install handoff-ledger-mcp` once the [PyPI package](https://pypi.org/project/handoff-ledger-mcp/) is available.
+
+**Connect Claude Code and Codex** from the environment where you installed the tools.
+
+```sh
+hl config --installed --agent claude-code --format claude-code
+hl config --installed --agent codex --format codex
+```
+
+1. Merge the first server entry into `~/.claude.json` and the second into `~/.codex/config.toml`. Preserve other servers. These commands only print snippets. Keep the environment in place and reload both clients.
+2. Open the same Git repository in both. Ask each agent to “Call `handoff_status` and show only the project path and client name.” Check that `project` matches. The server searches upward from its startup directory for the Git root. Separate clones and worktrees use separate ledgers.
+3. In a practice repository, create `demo.py` with `ttl = 60`. Ask the first agent to “Use `task_handoff` to write ‘TTL is 60. Check the tests next.’ under a new topic `ttl-demo`. Confirm you recorded demo.py.”
+4. Change 60 to 90 and save. Ask the second agent to “Read `task_handoff(task_id="ttl-demo")` without a summary. Tell me what changed before editing.” Expect `demo.py` under `changed`.
+
+## Tested clients
+
+I tested all five configurations on one Windows machine. The table distinguishes running the server from a snippet, connecting inside a client and completing a handoff with a model.
+
+| Client | What I verified on Windows |
+|---|---|
+| Claude Code 2.1.335 ↔ Codex CLI 0.178.0-alpha.5 | Handoffs in both directions, changed files and stale writes. Codex drafted a task. Claude Code claimed it, edited the approved files and submitted the result. Approval and review ran in the terminal. |
+| OpenCode CLI 2.4.2 | The client reported a connected server in `mcp list`. The model request failed before it could read a handoff. |
+| Gemini CLI 0.72.1 | The client reported a connected server in `mcp list`. The model request stopped before calling a tool. |
+| Cursor | I started the server from the generated configuration and verified the MCP handshake. Cursor was unavailable on this machine, so testing inside the editor is still pending. |
+
+Claude Code used WorkBuddy’s `hy4flash-free` through a compatible gateway. Codex used `gpt-6.2-astra`. Native Anthropic sign-in was outside this test. Keep your own client’s model settings. Once connected, ask the agent to call `handoff_status` to check that the model can use the tools.
+
+## Documentation and development
+
+- [Five client configurations, first handoff and strict review](https://github.com/Klika-Wong/handoff-ledger-mcp/blob/main/docs/guide.en.md)
+- [Demo script](https://github.com/Klika-Wong/handoff-ledger-mcp/blob/main/examples/handoff_demo.py) · [MCP tool definitions](https://github.com/Klika-Wong/handoff-ledger-mcp/blob/main/src/handoff_ledger_mcp/server.py) · [Regression tests](https://github.com/Klika-Wong/handoff-ledger-mcp/tree/main/tests)
+- [Model Desk Workbench](https://github.com/Klika-Wong/model-desk-workbench) provides a Windows desktop for multi-agent work. This MCP server also runs independently.
+
+<details>
+<summary>Why is a file missing from the receipt?</summary>
+
+Check `coverage`, `skipped_reasons` and `truncated`. Automatic discovery records up to 30 eligible files and skips sensitive paths, oversized files and files already deleted. On a clean tree, pass `files=["src/auth.py"]`. A true `verified` requires a nonempty, complete receipt with every recorded file matching.
+
+</details>
+
+<details>
+<summary>Build and test from source</summary>
+
+After installing from the source root, run the tests and the two-process demo.
+
+```sh
+python -m unittest discover -s tests
+python examples/handoff_demo.py
+python -m pip install build twine
+python -m build
+python -m twine check --strict dist/*
+```
+
+</details>
+
+## Feedback and Star History
+
+**Using another client?** I have access to a limited set of coding agents and environments, so I can’t test every harness myself. Tell me about yours in [GitHub Issues](https://github.com/Klika-Wong/handoff-ledger-mcp/issues). Include the client version, operating system and the two tools you want to connect. Working configurations and pull requests are welcome. If something failed, add a short reproduction and what you expected to see. Remove secrets, private paths and project content before posting.
+
+[Report a bug](https://github.com/Klika-Wong/handoff-ledger-mcp/issues/new?template=bug_report.yml) · [Request a feature](https://github.com/Klika-Wong/handoff-ledger-mcp/issues/new?template=feature_request.yml) · [Browse issues](https://github.com/Klika-Wong/handoff-ledger-mcp/issues)
+
+[![Handoff Ledger MCP Star History](https://api.star-history.com/svg?repos=Klika-Wong/handoff-ledger-mcp&type=Date)](https://www.star-history.com/#Klika-Wong/handoff-ledger-mcp&Date)
+
+<!-- mcp-name: io.github.Klika-Wong/handoff-ledger-mcp -->
