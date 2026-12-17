@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path, PureWindowsPath
 
 DEFAULT_EXCHANGE_DIR = ".handoff-ledger"
@@ -13,12 +14,28 @@ def is_link(path: Path) -> bool:
     return path.is_symlink() or (hasattr(path, "is_junction") and path.is_junction())
 
 
+def normalize_system_prefix(path: Path) -> Path:
+    """Expand only macOS system aliases, leaving project links visible to checks."""
+    if sys.platform != "darwin" or len(path.parts) < 3 or ".." in path.parts:
+        return path
+    if path.parts[:2] not in (("/", "var"), ("/", "tmp")):
+        return path
+    alias = Path("/", path.parts[1])
+    target = Path("/private") / alias.name
+    try:
+        if alias.parent / alias.readlink() == target:
+            return target.joinpath(*path.parts[2:])
+    except OSError:
+        pass  # Keep the original path for the usual link and existence checks.
+    return path
+
+
 def resolve_home(home: str | Path | None = None) -> Path:
     """Return the user-level home directory for private notes and shared pools."""
     raw = home or os.environ.get("HANDOFF_LEDGER_HOME")
     if raw:
-        return Path(raw).expanduser().absolute()
-    return Path.home() / ".handoff-ledger"
+        return normalize_system_prefix(Path(raw).expanduser().absolute())
+    return normalize_system_prefix(Path.home() / ".handoff-ledger")
 
 
 def resolve_exchange_dir(exchange_dir: str | None = None) -> str:
@@ -40,8 +57,8 @@ def resolve_memory_dir(memory_dir: str | None = None) -> str:
 def resolve_project_root(project: str | Path | None = None) -> Path:
     """Resolve explicit project path, or auto-detect the nearest Git root from cwd."""
     if project is not None and str(project).strip() not in ("", "auto"):
-        return Path(project).expanduser().absolute()
-    cwd = Path.cwd().absolute()
+        return normalize_system_prefix(Path(project).expanduser().absolute())
+    cwd = normalize_system_prefix(Path.cwd().absolute())
     current = cwd
     while True:
         if is_link(current):

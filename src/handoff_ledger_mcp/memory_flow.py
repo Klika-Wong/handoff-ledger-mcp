@@ -21,7 +21,7 @@ import sqlite3
 import subprocess
 import uuid
 
-from .paths import DEFAULT_MEMORY_DIR, is_link as _is_link_path, resolve_memory_dir, safe_subdir
+from .paths import DEFAULT_MEMORY_DIR, is_link as _is_link_path, normalize_system_prefix, resolve_memory_dir, safe_subdir
 
 MEMORY_DIR_NAME = DEFAULT_MEMORY_DIR
 DEFAULT_SETTINGS = {
@@ -131,6 +131,7 @@ def _validated_project(project):
         raise MemoryFlowError("invalid project path") from exc
     if not path.is_absolute():
         path = path.absolute()
+    path = normalize_system_prefix(path)
     _unlinked(path)
     try:
         path = path.resolve(strict=True)

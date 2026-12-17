@@ -14,7 +14,7 @@ from pathlib import Path, PureWindowsPath
 import re
 import uuid
 
-from .paths import is_link as _is_link_path
+from .paths import is_link as _is_link_path, normalize_system_prefix
 
 _ENTRY_SUFFIXES = frozenset({".json", ".md"})
 _KINDS = frozenset({"fact", "decision", "agreement", "lesson", "risk", "preference"})
@@ -81,6 +81,7 @@ def _validated_pool_root(pool_root, *, create=False):
         raise PoolImportError("invalid pool root") from exc
     if not root.is_absolute():
         root = root.absolute()
+    root = normalize_system_prefix(root)
     _unlinked(root)
     if create and not root.exists():
         try:
