@@ -1,12 +1,15 @@
 import io
 import json
+import os
+import subprocess
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 
-from handoff_ledger_mcp.cli import main
+from handoff_ledger_mcp.cli import main, mcp_main
 from handoff_ledger_mcp.exchange import Exchange
 
 
@@ -16,6 +19,40 @@ class TestServerAndCLI(unittest.TestCase):
         with redirect_stdout(buf):
             code = main(list(args))
         return code, buf.getvalue()
+
+    def test_bare_module_starts_stdio_without_banner(self):
+        request = {
+            "jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": {"protocolVersion": "2025-06-18", "capabilities": {},
+                       "clientInfo": {"name": "bare-launch", "version": "1"}},
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = subprocess.run(
+                [sys.executable, "-m", "handoff_ledger_mcp"],
+                cwd=tmp, env=dict(os.environ, PYTHONUTF8="1",
+                                  HANDOFF_LEDGER_EXCHANGE_DIR=".handoff-ledger",
+                                  HANDOFF_LEDGER_MEMORY_DIR=".handoff-ledger/memory"),
+                input=json.dumps(request) + "\n", encoding="utf-8",
+                capture_output=True, timeout=45,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            reply = json.loads(proc.stdout)
+            self.assertEqual(reply["id"], 1)
+            self.assertIn("tools", reply["result"]["capabilities"])
+
+    def test_package_launcher_defaults_only_when_empty(self):
+        for args, expected in [([], ["serve"]), (["--help"], ["--help"]),
+                               (["serve", "--agent", "codex"], ["serve", "--agent", "codex"]),
+                               (["--project", "."], ["--project", "."])]:
+            with self.subTest(args=args), patch.object(sys, "argv", ["handoff-ledger-mcp", *args]), \
+                    patch("handoff_ledger_mcp.cli.main", return_value=0) as run:
+                self.assertEqual(mcp_main(), 0)
+                run.assert_called_once_with(expected)
+
+    def test_short_cli_requires_a_command(self):
+        with self.assertRaises(SystemExit) as stop, redirect_stderr(io.StringIO()):
+            main([])
+        self.assertEqual(stop.exception.code, 2)
 
     def test_installed_configs_use_local_interpreter(self):
         for fmt in ("claude-code", "codex", "opencode", "gemini-cli", "cursor"):

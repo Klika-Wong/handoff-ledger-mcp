@@ -10,7 +10,7 @@ from .memory_flow import MemoryFlow, MemoryFlowError
 from .memory_import import discover, import_selected, pinned_context
 from .pool_import import PoolImportError, export_to_pool, import_to_project, scan_pool_tree
 
-__version__ = "0.1.0"
+__version__ = "0.1.1"
 
 __all__ = [
     "__version__",

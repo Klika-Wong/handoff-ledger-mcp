@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "handoff-ledger-mcp"
-version = "0.1.0"
+version = "0.1.1"
 description = "Cross-agent MCP server for versioned task handoffs, approval-gated JSONL project memory, hash-pinned context routing, and SHA-256 artifact verification."
 readme = "README.en.md"
 license = { text = "MIT" }
@@ -49,7 +49,7 @@ Issues = "https://github.com/Klika-Wong/handoff-ledger-mcp/issues"
 "Full Desktop Workbench" = "https://github.com/Klika-Wong/model-desk-workbench"
 
 [project.scripts]
-handoff-ledger-mcp = "handoff_ledger_mcp.cli:main"
+handoff-ledger-mcp = "handoff_ledger_mcp.cli:mcp_main"
 hl = "handoff_ledger_mcp.cli:main"
 
 [tool.hatch.build.targets.wheel]

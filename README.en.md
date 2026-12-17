@@ -10,6 +10,7 @@
 [![PyPI](https://img.shields.io/pypi/v/handoff-ledger-mcp)](https://pypi.org/project/handoff-ledger-mcp/)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-176B55)](https://github.com/Klika-Wong/handoff-ledger-mcp/blob/main/pyproject.toml)
 [![MIT License](https://img.shields.io/badge/License-MIT-blue)](https://github.com/Klika-Wong/handoff-ledger-mcp/blob/main/LICENSE)
+[![Glama](https://img.shields.io/badge/Glama-MCP%20directory-176B55)](https://glama.ai/mcp/servers/Klika-Wong/handoff-ledger-mcp)
 
 [Download ZIP](https://github.com/Klika-Wong/handoff-ledger-mcp/archive/refs/heads/main.zip) · [Quick start](#quick-start) · [Client setup](https://github.com/Klika-Wong/handoff-ledger-mcp/blob/main/docs/guide.en.md) · [Tested clients](#tested-clients)
 
@@ -46,7 +47,9 @@ python -m pip install .
 python examples/handoff_demo.py
 ```
 
-Look for `"changed": ["src/auth.py"]` and `PASS`. For a tools-only install, run `python -m pip install handoff-ledger-mcp` once the [PyPI package](https://pypi.org/project/handoff-ledger-mcp/) is available.
+Look for `"changed": ["src/auth.py"]` and `PASS`. To install the tools from [PyPI](https://pypi.org/project/handoff-ledger-mcp/) without the demo, run `python -m pip install handoff-ledger-mcp` in a virtual environment.
+
+Starting in 0.1.1, MCP clients can launch the local server with `uvx handoff-ledger-mcp` or `uvx handoff-ledger-mcp serve`. In a terminal, both commands wait for MCP requests on standard input. Use `hl --help` for CLI help. To keep private notes separate, configure each client with its own arguments, such as `serve --agent claude-code` and `serve --agent codex`.
 
 **Connect Claude Code and Codex** from the environment where you installed the tools.
 

@@ -17,7 +17,9 @@ python examples/handoff_demo.py
 
 ## 连接两个客户端
 
-如果已经跑过上面的演示，可以直接生成配置。只想安装工具时，等 [PyPI 版本](https://pypi.org/project/handoff-ledger-mcp/) 可用后，在虚拟环境运行 `python -m pip install handoff-ledger-mcp` 即可。
+如果已经跑过上面的演示，可以直接生成配置。只想安装工具时，在虚拟环境中运行 `python -m pip install handoff-ledger-mcp` 即可从 [PyPI](https://pypi.org/project/handoff-ledger-mcp/) 安装。
+
+从 0.1.1 起，MCP 客户端可以直接用 `uvx handoff-ledger-mcp` 启动本地服务，等效于 `uvx handoff-ledger-mcp serve`。在终端直接运行时，程序会等待客户端从标准输入发来请求。查看用法请运行 `hl --help`。需要私有笔记时，为两个客户端分别配置 `serve --agent claude-code` 和 `serve --agent codex`。
 
 在刚安装的环境里，分别运行两个客户端对应的命令。**命令只打印配置片段。** 把服务条目合并进已有的 `mcpServers`、`mcp` 或 TOML 配置，保留其他服务。保存后重启客户端或重新加载 MCP 配置。
 

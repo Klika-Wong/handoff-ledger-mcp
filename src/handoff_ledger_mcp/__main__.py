@@ -1,5 +1,5 @@
 """Allow running via `python -m handoff_ledger_mcp`."""
-from .cli import main
+from .cli import mcp_main
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(mcp_main())

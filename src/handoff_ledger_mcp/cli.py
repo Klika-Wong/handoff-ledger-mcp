@@ -261,7 +261,8 @@ def build_parser() -> argparse.ArgumentParser:
         prog="handoff-ledger-mcp",
         description=(
             "Cross-agent MCP server (also available via short alias `hl`) for auto-verified "
-            "Quick Mode handoffs and opt-in Strict Mode SHA-256 task ledgers."
+            "Quick Mode handoffs and opt-in Strict Mode SHA-256 task ledgers. "
+            "Running handoff-ledger-mcp without arguments starts the stdio server."
         ),
     )
     parser.add_argument(
@@ -393,6 +394,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_mem_unpin.add_argument("--actor", default="maintainer")
 
     return parser
+
+
+def mcp_main() -> int:
+    """Package launchers may omit the serve subcommand. The hl alias still requires a command."""
+    return main(sys.argv[1:] or ["serve"])
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -557,4 +563,4 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(mcp_main())

@@ -17,7 +17,9 @@ The only direct Python dependency is the official MCP SDK (`>=1.30.0,<3`). No Do
 
 ## Connect two clients
 
-Already ran the demo? You’re ready to generate the snippets. For a tools-only install, run `python -m pip install handoff-ledger-mcp` in a virtual environment once the [PyPI package](https://pypi.org/project/handoff-ledger-mcp/) is available.
+Already ran the demo? You’re ready to generate the snippets. To install the tools from [PyPI](https://pypi.org/project/handoff-ledger-mcp/) without the demo, run `python -m pip install handoff-ledger-mcp` in a virtual environment.
+
+Starting in 0.1.1, MCP clients can launch the local server with `uvx handoff-ledger-mcp` or `uvx handoff-ledger-mcp serve`. In a terminal, both commands wait for MCP requests on standard input. Use `hl --help` for CLI help. To keep private notes separate, configure each client with its own arguments, such as `serve --agent claude-code` and `serve --agent codex`.
 
 Run the command for each client in the environment you installed into. **These commands print configuration snippets.** Merge the named server into your existing `mcpServers`, `mcp` or TOML table, preserve other servers, then restart the client or reload its MCP configuration.
 
