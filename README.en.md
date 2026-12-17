@@ -2,9 +2,13 @@
 
 <p align="center"><img src="https://raw.githubusercontent.com/Klika-Wong/handoff-ledger-mcp/main/docs/readme/logo.png" width="76" height="76" alt="Handoff Ledger"></p>
 
-# Handoff Ledger MCP [![Tweet this](https://img.shields.io/badge/Tweet_this-111111?logo=x&logoColor=white)](https://twitter.com/intent/tweet?text=Switch%20from%20Claude%20Code%20to%20Codex%20and%20see%20which%20files%20changed%20since%20the%20handoff.%20Leave%20a%20short%20note%20for%20everyday%20work%2C%20or%20approve%20the%20scope%20and%20review%20the%20changes%20yourself.&url=https%3A%2F%2Fgithub.com%2FKlika-Wong%2Fhandoff-ledger-mcp)
+# Handoff Ledger MCP · One project ledger for your coding agents [![Tweet this](https://img.shields.io/badge/Tweet_this-111111?logo=x&logoColor=white)](https://twitter.com/intent/tweet?text=One%20project%20ledger%20for%20Claude%20Code%20and%20Codex.%20Carry%20tasks%2C%20shared%20context%20and%20review%20decisions%20across%20sessions.&url=https%3A%2F%2Fgithub.com%2FKlika-Wong%2Fhandoff-ledger-mcp)
 
-**Switch from Claude Code to Codex and see which files changed since the handoff. Leave a short note for everyday work, or approve the scope and review the changes yourself.**
+**What’s done, why did the plan change, and which edits passed review?**
+
+Claude Code can leave a task for Codex with the next step and the project decisions behind it. The next agent can check the files and pick up the work. For sensitive changes, you approve the scope and review the result.
+
+Handoff Ledger is a local MCP server. Agents in **the same Git working tree** share tasks, project context and review records. Each named client keeps its private notes separate.
 
 [![CI](https://github.com/Klika-Wong/handoff-ledger-mcp/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Klika-Wong/handoff-ledger-mcp/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/handoff-ledger-mcp)](https://pypi.org/project/handoff-ledger-mcp/)
@@ -18,13 +22,13 @@
 
 *About 10 seconds. Illustrated from a real demo run with two MCP processes in a temporary Git repository. No AI account required.*
 
-## Which file should the next agent read first?
+## How does the next agent spot an outdated note?
 
 Claude Code leaves a note saying “TTL is 60. Check the tests next.” Before Codex opens the project, you change 60 to 90 in another editor. Neither edit has been committed. The note still says 60.
 
 When Codex reads that same note, it sees **`src/auth.py` changed and `src/test_auth.py` stayed the same**. It can open the first file to check the new value. Git shows the actual diff. The SHA-256 receipt tells you which files differ from the moment the note was written.
 
-Open **the same working directory** in both clients. One call to `task_handoff` saves a note and fingerprints files discovered through Git. Reading by topic checks those paths again. If two agents update the same note, the server rejects a stale revision. [Handoff implementation](https://github.com/Klika-Wong/handoff-ledger-mcp/blob/main/src/handoff_ledger_mcp/exchange.py) · [Receipt fields](https://github.com/Klika-Wong/handoff-ledger-mcp/blob/main/docs/guide.en.md#troubleshooting-and-reference)
+One call to `task_handoff` saves a note and fingerprints files discovered through Git. Reading by topic checks those paths again. If two agents update the same note, the server rejects a stale revision. [Handoff implementation](https://github.com/Klika-Wong/handoff-ledger-mcp/blob/main/src/handoff_ledger_mcp/exchange.py) · [Receipt fields](https://github.com/Klika-Wong/handoff-ledger-mcp/blob/main/docs/guide.en.md#troubleshooting-and-reference)
 
 ## Approve the scope and review the delivery
 

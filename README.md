@@ -2,9 +2,13 @@
 
 <p align="center"><img src="docs/readme/logo.png" width="76" height="76" alt="Handoff Ledger"></p>
 
-# Handoff Ledger MCP · 跨 AI 交接 [![Tweet this](https://img.shields.io/badge/Tweet_this-111111?logo=x&logoColor=white)](https://twitter.com/intent/tweet?text=%E4%BB%8E%20Claude%20Code%20%E6%8D%A2%E5%88%B0%20Codex%EF%BC%8C%E5%85%88%E7%9C%8B%E4%BA%A4%E6%8E%A5%E5%90%8E%E5%93%AA%E4%BA%9B%E6%96%87%E4%BB%B6%E5%8F%98%E4%BA%86%E3%80%82%E6%97%A5%E5%B8%B8%E5%86%99%E4%B8%80%E6%9D%A1%E6%91%98%E8%A6%81%E5%B0%B1%E8%83%BD%E6%8E%A5%E5%8A%9B%EF%BC%8C%E9%87%8D%E8%A6%81%E6%94%B9%E5%8A%A8%E5%86%8D%E7%94%B1%E4%BD%A0%E6%89%B9%E5%87%86%E8%8C%83%E5%9B%B4%E3%80%81%E6%A0%B8%E5%AF%B9%E5%B7%AE%E5%BC%82%E5%92%8C%E9%AA%8C%E6%94%B6%E3%80%82&url=https%3A%2F%2Fgithub.com%2FKlika-Wong%2Fhandoff-ledger-mcp)
+# Handoff Ledger MCP · 多个 AI 共用一本项目账本 [![Tweet this](https://img.shields.io/badge/Tweet_this-111111?logo=x&logoColor=white)](https://twitter.com/intent/tweet?text=%E5%A4%9A%E4%B8%AA%20AI%20%E5%85%B1%E7%94%A8%E4%B8%80%E6%9C%AC%E9%A1%B9%E7%9B%AE%E8%B4%A6%E6%9C%AC%E3%80%82%E5%88%87%E6%8D%A2%20Claude%20Code%20%E5%92%8C%20Codex%EF%BC%8C%E6%8E%A5%E7%9D%80%E4%B8%8A%E6%AC%A1%E7%9A%84%E4%BB%BB%E5%8A%A1%E3%80%81%E9%A1%B9%E7%9B%AE%E8%83%8C%E6%99%AF%E5%92%8C%E9%AA%8C%E6%94%B6%E8%AE%B0%E5%BD%95%E5%BE%80%E4%B8%8B%E5%81%9A%E3%80%82&url=https%3A%2F%2Fgithub.com%2FKlika-Wong%2Fhandoff-ledger-mcp)
 
-**从 Claude Code 换到 Codex，先看交接后哪些文件变了。日常写一条摘要就能接力，重要改动再由你批准范围、核对差异和验收。**
+**任务做到哪一步，为什么这样改，哪些改动已经验收？**
+
+Claude Code 做到一半，换 Codex 接手，不用从头再讲一遍。上一个助手留下进度和下一步，接手的助手能查到当时的决策依据和验收结果，还能核对哪些文件与交接时不一致。
+
+Handoff Ledger 是一个本地 MCP 服务。多个助手在**同一个 Git 工作目录**里共用任务、项目上下文和验收记录。日常交接写一条摘要，重要改动由你批准范围、检查交付。
 
 [![CI](https://github.com/Klika-Wong/handoff-ledger-mcp/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Klika-Wong/handoff-ledger-mcp/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/handoff-ledger-mcp)](https://pypi.org/project/handoff-ledger-mcp/)
@@ -18,13 +22,13 @@
 
 *约 10 秒。根据本地演示脚本的真实输出制作，两个 MCP 进程共用一个临时 Git 仓库，无需 AI 账号。*
 
-## 换一个 AI 接手，先读哪个文件？
+## 一次交接，怎么发现摘要已经过时？
 
 Claude Code 留下的摘要说「TTL 已设为 60，接下来检查测试」。切换到 Codex 之前，你在另一个窗口把 60 改成了 90。两次编辑都没提交，摘要也没更新。
 
-读回同一条交接时，Codex 能看到 **`src/auth.py` 已变化，`src/test_auth.py` 未变化**。它应该先打开前者，确认现在的值。Git 可以让你查看具体差异，交接时留下的 SHA-256 则回答「从上一个助手交棒到现在，文件变过吗？」
+Codex 读回这条交接，发现 **`src/auth.py` 与交接时不一致，`src/test_auth.py` 仍然一致**。它先打开 `src/auth.py`，就能看到现在的值是 90。SHA-256 用来核对已记录文件的当前内容，具体改了什么还要看文件或 Git 差异。
 
-两个客户端打开**同一份工作目录**，就能通过本地 MCP 服务共用账本。写交接时调用一次 `task_handoff`，默认扫描 Git 改动。接手时只传话题名，服务会重新核对已记录的文件。两个助手同时更新摘要时，旧版本写入会被拒绝。[交接实现](https://github.com/Klika-Wong/handoff-ledger-mcp/blob/main/src/handoff_ledger_mcp/exchange.py) · [回执字段](https://github.com/Klika-Wong/handoff-ledger-mcp/blob/main/README.zh-CN.md#常见问题与参考)
+写交接时调用一次 `task_handoff`，默认扫描 Git 改动。接手时只传话题名，服务会重新核对已记录的文件。两个助手同时更新摘要时，旧版本写入会被拒绝。[交接实现](https://github.com/Klika-Wong/handoff-ledger-mcp/blob/main/src/handoff_ledger_mcp/exchange.py) · [回执字段](https://github.com/Klika-Wong/handoff-ledger-mcp/blob/main/README.zh-CN.md#常见问题与参考)
 
 ## 重要改动，先批准再验收
 
