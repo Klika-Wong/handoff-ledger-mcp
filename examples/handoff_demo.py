@@ -81,17 +81,23 @@ def demo():
         topic = {"task_id": "auth-fix"}
         first, sent = session(src, "demo-a", [
             ("handoff_status", {}),
-            ("task_handoff", dict(topic, summary="TTL is 60. Check the tests before continuing.")),
+            ("task_handoff", dict(topic, summary="TTL is 60. Check the tests before continuing.",
+                                  progress={"next": "Recheck the TTL"},
+                                  checks=[{"command": "demo-only", "exit_code": 0,
+                                           "result": "Illustrative self-report"}])),
         ])
         print("A wrote revision", sent["revision"], json.dumps(sent["receipt"]))
         print("Edited src/auth.py between sessions: ttl = 60 -> ttl = 90")
         file.write_text("ttl = 90\n", encoding="utf-8")
-        second, received = session(src, "demo-b", [
-            ("handoff_status", {}), ("task_handoff", topic),
+        second, received, history = session(src, "demo-b", [
+            ("handoff_status", {}), ("task_handoff", topic), ("task_handoff", dict(topic, history=True)),
         ])
         print("B read revision", received["revision"], json.dumps(received["receipt"]))
         receipt = received["receipt"]
         if not (Path(first["project"]) == Path(second["project"]) == root
+                and history["revisions"][0]["revision"] == 1
+                and received["check_freshness"] == "needs_recheck"
+                and received["recommended_action"] == "recheck"
                 and sent["revision"] == received["revision"] == 1
                 and set(sent["receipt"]["unchanged"]) == {"src/auth.py", "src/test_auth.py"}
                 and sent["receipt"]["verified"] and receipt["coverage"] == "complete"

@@ -7,6 +7,7 @@ from pathlib import Path
 import sqlite3
 import sys
 
+from . import checkpoints
 from .evidence import EvidenceError
 from .git_state import diff_stat
 from .exchange import ConnectorError, Exchange
@@ -151,7 +152,7 @@ def _interactive_approve(
             print(f"\n[Draft Task] {body['title']} ({task['id'][:8]})", file=sys.stderr)
             print(f"  Proposed by: {body.get('proposed_by', 'worker')}", file=sys.stderr)
             print(f"  Allowlisted files: {files_str}", file=sys.stderr)
-            print(f"  Goal: {body['goal'][:200]}", file=sys.stderr)
+            print(f"  Goal: {body['goal']}", file=sys.stderr)
             for cond in body.get("acceptance") or []:
                 print(f"  - Accept: {cond}", file=sys.stderr)
         _preview_approval(exchange, task)
@@ -172,7 +173,7 @@ def _interactive_approve(
                 f"\n[Candidate Memory · {entry['kind']}] {entry.get('title') or '(untitled)'} ({entry['id'][:8]})",
                 file=sys.stderr,
             )
-            print(f"  Body: {(entry.get('body') or '')[:240]}", file=sys.stderr)
+            print(f"  Body: {entry.get('body') or ''}", file=sys.stderr)
             choice = _prompt("  Approve into active project memory? [y]es / [n]o / [s]kip: ").lower()
         if choice in ("y", "yes"):
             _approve_memory_entry(mf, entry["id"], actor=actor)
@@ -197,7 +198,7 @@ def _show_review(exchange: Exchange, task: dict, checks: dict) -> None:
     scope = checks["scope"]
     show(f"\n[Review Task] {body['title']} ({task['id'][:8]})")
     show(f"  Worker: {task.get('worker')}")
-    show(f"  Summary: {(task.get('result') or {}).get('summary', '')[:240]}")
+    show(f"  Summary: {(task.get('result') or {}).get('summary', '')}")
     for condition in body["acceptance"]:
         show(f"  Check manually: {condition}")
     approved = [f["path"] for f in body["baseline"]["files"]]
@@ -310,7 +311,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--codex-batch", action="store_true",
         help="Opt in to unattended Codex status, handoff and draft tools only (generates TOML)",
     )
-    p_config.add_argument("--agent", help="Agent identifier (default: claude-code, or codex for TOML)")
+    p_config.add_argument("--agent", help="Agent identifier (defaults to the client format; generic keeps claude-code)")
     p_config.add_argument(
         "--format",
         dest="client_format",
@@ -320,6 +321,28 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     sub.add_parser("status", help="List active handoff threads and formal tasks for the bound project")
+
+    p_direct = sub.add_parser("direct", help="Set a Quick Mode goal, exact files and acceptance once")
+    p_direct.add_argument("topic")
+    p_direct.add_argument("--goal", required=True)
+    p_direct.add_argument("--file", action="append", required=True)
+    p_direct.add_argument("--accept", action="append", required=True)
+    p_direct.add_argument("--revision", type=int, default=0, help="Current direction revision for replacement")
+    p_direct.add_argument("--actor", default="maintainer")
+
+    p_direction = sub.add_parser("direction", help="Inspect a Quick Mode direction, plan or decision history")
+    p_direction.add_argument("topic")
+    view = p_direction.add_mutually_exclusive_group()
+    view.add_argument("--plan", action="append", help="Check a proposed file path without writing (repeatable)")
+    view.add_argument("--history", action="store_true")
+    p_direction.add_argument("--before", type=int)
+
+    p_decide = sub.add_parser("decide", help="Resolve one specific Quick Mode proposal as operator")
+    p_decide.add_argument("topic")
+    p_decide.add_argument("verdict", choices=["accepted", "declined"])
+    p_decide.add_argument("--revision", type=int, required=True, help="Pending direction revision")
+    p_decide.add_argument("--reason", required=True)
+    p_decide.add_argument("--actor", default="maintainer")
 
     p_approve = sub.add_parser(
         "approve",
@@ -361,6 +384,19 @@ def build_parser() -> argparse.ArgumentParser:
     p_recover.add_argument("--reason", required=True)
 
     sub.add_parser("handoff", help="Export a deterministic, SHA-256 verifiable project handoff snapshot")
+
+    save = sub.add_parser("checkpoint", help="Append a structured handoff from a JSON object on stdin")
+    save.add_argument("topic", nargs="?", default="default")
+    save.add_argument("--revision", type=int, default=0, help="Current revision, zero for new topics")
+    save.add_argument("--agent", default="cli")
+
+    resume = sub.add_parser("resume", help="Recheck a topic or the latest handoff without claiming work")
+    resume.add_argument("topic", nargs="?")
+    selector = resume.add_mutually_exclusive_group()
+    selector.add_argument("--at", type=int, help="Inspect a saved revision without restoring files")
+    selector.add_argument("--history", action="store_true", help="List up to 50 recent revisions")
+    resume.add_argument("--before", type=int, help="Only list revisions below this number")
+    resume.add_argument("--markdown", action="store_true", help="Print a readable report instead of JSON")
 
     p_mem = sub.add_parser("memory", help="Inspect, import, approve, or pin project flowing memory")
     mem_sub = p_mem.add_subparsers(dest="memory_command", required=True)
@@ -415,7 +451,7 @@ def main(argv: list[str] | None = None) -> int:
                 raise ConnectorError("--codex-batch requires --format codex")
             snippet = _config_snippet(
                 pinned_project,
-                args.agent or ("codex" if args.client_format == "codex" else "claude-code"),
+                args.agent or ("claude-code" if args.client_format == "generic" else args.client_format),
                 args.client_format,
                 exchange_dir=args.exchange_dir,
                 memory_dir=args.memory_dir,
@@ -460,7 +496,26 @@ def main(argv: list[str] | None = None) -> int:
                 project=str(exchange.project),
                 handoffs=exchange.list_handoffs(),
                 tasks=exchange.list_tasks(),
+                directions=exchange.direction_topics(),
             )
+        elif args.command == "direct":
+            result = exchange.set_direction(args.topic, args.goal, args.file, args.accept,
+                                            revision=args.revision, actor=args.actor)
+        elif args.command == "direction":
+            if args.history:
+                result = exchange.direction_history(args.topic, args.before)
+            else:
+                if args.before is not None:
+                    raise ConnectorError("--before requires --history")
+                note = exchange.task_handoff(args.topic, planned_files=args.plan)
+                if not note.get("direction"):
+                    raise ConnectorError("no Quick Mode direction for this topic")
+                result = dict(task_id=args.topic, **note["direction"])
+                if args.plan:
+                    result["plan"] = note["plan"]
+        elif args.command == "decide":
+            result = exchange.decide_direction(args.topic, args.revision, args.verdict,
+                                               args.reason, args.actor)
         elif args.command == "approve":
             mf = MemoryFlow(str(exchange.project), memory_dir=exchange.memory_dir_name)
             if args.task:
@@ -498,6 +553,41 @@ def main(argv: list[str] | None = None) -> int:
                 result = _interactive_review(exchange, auto_yes=args.yes)
         elif args.command == "recover":
             result = exchange.recover(args.task, args.reason, action=args.action)
+        elif args.command == "checkpoint":
+            raw = sys.stdin.read(128001)
+            if len(raw) > 128000:
+                raise ConnectorError("checkpoint JSON exceeds 128000 characters")
+            data = json.loads(raw)
+            keys = {"summary", "files", "progress", "checks", "expected_fingerprint",
+                    "direction_revision", "proposal"}
+            if not isinstance(data, dict) or set(data) - keys or not isinstance(data.get("summary"), str):
+                raise ConnectorError("expected checkpoint summary and known optional fields")
+            result = exchange.task_handoff(args.topic, revision=args.revision, author=args.agent, **data)
+        elif args.command == "resume":
+            topic = args.topic
+            if topic is None:
+                topics = exchange.list_handoffs(limit=1)
+                if not topics:
+                    raise ConnectorError("no handoffs yet; save a checkpoint first")
+                topic = topics[0]["task_id"]
+            if args.history:
+                if args.markdown:
+                    raise ConnectorError("select one revision for Markdown")
+                result = exchange.handoff_history(topic, before=args.before)
+            else:
+                if args.before is not None:
+                    raise ConnectorError("--before requires --history")
+                result = exchange.task_handoff(topic, at_revision=args.at)
+                if not result["revision"]:
+                    raise ConnectorError("no handoff for this topic")
+                if args.markdown:
+                    print(checkpoints.markdown(result), end="")
+                    if result.get("direction"):
+                        print("\n## Operator direction (snapshot only for historical reads)\n")
+                        data = json.dumps(result["direction"], ensure_ascii=False, indent=2)
+                        for line in data.splitlines():
+                            print("    " + line)
+                    return 0
         elif args.command == "handoff":
             result = exchange.handoff_snapshot()
         elif args.command == "memory":

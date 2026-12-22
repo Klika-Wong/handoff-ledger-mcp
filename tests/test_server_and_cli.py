@@ -54,6 +54,35 @@ class TestServerAndCLI(unittest.TestCase):
             main([])
         self.assertEqual(stop.exception.code, 2)
 
+    def test_config_client_identity(self):
+        for fmt in ("claude-code", "codex", "opencode", "gemini-cli", "cursor", "generic"):
+            for flags in ([], ["--installed"]):
+                for override in ([], ["--agent", "reviewer"]):
+                    with self.subTest(fmt=fmt, flags=flags, override=override):
+                        code, out = self._run_cli("config", "--format", fmt, *flags, *override)
+                        self.assertEqual(code, 0)
+                        if fmt == "codex":
+                            line = next(s for s in out.splitlines() if s.startswith("args = "))
+                            args = json.loads(line.split(" = ", 1)[1])
+                        elif fmt == "opencode":
+                            args = json.loads(out)["mcp"]["handoff-ledger"]["command"]
+                        else:
+                            args = json.loads(out)["mcpServers"]["handoff-ledger"]["args"]
+                        default = "claude-code" if fmt == "generic" else fmt
+                        self.assertEqual(args[-3:], ["serve", "--agent", "reviewer" if override else default])
+
+    def test_batch_config_limits_unattended_tools(self):
+        code, out = self._run_cli("config", "--format", "codex", "--codex-batch")
+        self.assertEqual(code, 0)
+        tools = ["handoff_status", "task_handoff", "task_propose"]
+        self.assertIn("enabled_tools = " + json.dumps(tools), out.splitlines())
+        self.assertEqual(
+            [line for line in out.splitlines() if "approval_mode" in line],
+            [f'tools.{name}.approval_mode = "approve"' for name in tools],
+        )
+        _, normal = self._run_cli("config", "--format", "codex")
+        self.assertNotIn("approval_mode", normal)
+
     def test_installed_configs_use_local_interpreter(self):
         for fmt in ("claude-code", "codex", "opencode", "gemini-cli", "cursor"):
             code, out = self._run_cli("config", "--installed", "--agent", fmt, "--format", fmt)
@@ -70,6 +99,36 @@ class TestServerAndCLI(unittest.TestCase):
                 item = cfg["mcpServers"]["handoff-ledger"]
                 command = [item["command"], *item["args"]]
             self.assertEqual(command, [sys.executable, "-m", "handoff_ledger_mcp", "serve", "--agent", fmt])
+
+    def test_interactive_decisions_show_full_text_and_skip_is_safe(self):
+        from unittest.mock import Mock
+        from handoff_ledger_mcp.cli import _interactive_approve, _interactive_review
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "demo.py").write_text("value = 1\n", encoding="utf-8")
+            ex = Exchange(root)
+            goal = "g" * 205 + " keep the interface"
+            body = "b" * 250 + " only for the demo"
+            summary = "s" * 250 + " tests still pending"
+            draft = ex.propose_task("Task", goal, ["demo.py"], ["Check the result"])
+            mf = Mock()
+            mf.query.return_value = {"entries": [
+                {"id": "candidate", "kind": "fact", "title": "Example", "body": body}
+            ]}
+            err = io.StringIO()
+            with redirect_stderr(err), patch("handoff_ledger_mcp.cli._prompt", return_value="s"):
+                _interactive_approve(ex, mf, actor="tester")
+                self.assertIn(goal, err.getvalue())
+                self.assertIn(body, err.getvalue())
+                self.assertEqual(ex.get(draft["id"])["state"], "draft")
+                mf.append_event.assert_not_called()
+                ex.approve_task(draft["id"])
+                work = ex.claim(draft["id"], "tester")
+                ex.submit(draft["id"], work["claim"], summary)
+                _interactive_review(ex)
+                self.assertIn(summary, err.getvalue())
+                self.assertEqual(ex.get(draft["id"])["state"], "review")
 
     def test_cli_end_to_end(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -180,7 +239,8 @@ class TestServerAndCLI(unittest.TestCase):
                 "private_note",
                 "private_recall",
             }
-            self.assertTrue(expected.issubset(tool_names), f"Missing: {expected - tool_names}")
+            # New MCP tools need explicit review of their authority before exposure.
+            self.assertEqual(expected, tool_names)
 
             # Actually invoke MCP tools through the live MCP server
             status_res = asyncio.run(server.call_tool("handoff_status", {}))
