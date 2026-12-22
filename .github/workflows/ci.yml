@@ -35,5 +35,10 @@ jobs:
       - name: Test two independent stdio sessions
         run: python -X utf8 examples/handoff_demo.py
 
+      - name: Check diagnostics and cross-agent findings
+        run: |
+          hl doctor
+          python -X utf8 examples/resume_demo.py
+
       - name: Smoke-test CLI help
         run: handoff-ledger-mcp --help

@@ -67,7 +67,15 @@ hl config --installed --agent codex --format codex
 3. 在练习仓库新建 `demo.py`，写入 `ttl = 60`。对第一个助手说「用 `task_handoff` 在新话题 `ttl-demo` 留下摘要『TTL 为 60，接着检查测试』，确认记录了 demo.py。」
 4. 把 60 改成 90 并保存。对第二个助手说「只读 `task_handoff(task_id="ttl-demo")`，告诉我哪些文件变了，先别改代码。」你应该看到 `demo.py` 出现在 `changed` 里。
 
-## 客户端实测范围
+## 邀请协作验证新版交接
+
+如果你有两个 AI 编程客户端，欢迎试一次「A 留下结论，B 发现文件已变」。我们尤其想知道 Claude Code 原生登录、Codex、Gemini CLI、OpenCode 和 Cursor 在不同系统上的结果。没有模型账号也能跑本地自检。请用本分支源码安装，已发布的 0.1.1 不含这些新工具。
+
+[复现步骤、可复制提示词和反馈格式](README.zh-CN.md#用两种-ai-客户端验证接力) · [提交测试结果](https://github.com/Klika-Wong/handoff-ledger-mcp/issues/new?title=%5BClient%20test%5D%20)
+
+**候选版进展**　Windows 上双进程自检通过，Claude Code 已连接，Codex 原生客户端已直接调用接续和分段读取工具。新版的双模型自主接力仍需复核。欢迎提交脱敏失败案例或附回归测试的 PR，维护者审核后合并。
+
+## 0.1.1 客户端实测范围
 
 下面五种配置都在同一台 Windows 电脑上跑过。下表分别说明哪些只验证了配置，哪些已经在客户端内连上服务，哪些还完成了真实交接。
 

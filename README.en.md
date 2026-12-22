@@ -67,7 +67,15 @@ hl config --installed --agent codex --format codex
 3. In a practice repository, create `demo.py` with `ttl = 60`. Ask the first agent to “Use `task_handoff` to write ‘TTL is 60. Check the tests next.’ under a new topic `ttl-demo`. Confirm you recorded demo.py.”
 4. Change 60 to 90 and save. Ask the second agent to “Read `task_handoff(task_id="ttl-demo")` without a summary. Tell me what changed before editing.” Expect `demo.py` under `changed`.
 
-## Tested clients
+## Help test the new handoff
+
+Can one coding assistant leave a finding and another catch a changed file? We welcome reports from Claude Code with direct sign-in, Codex, Gemini CLI, OpenCode and Cursor across operating systems. Local checks need no model account. Install this branch from source. The published 0.1.1 release predates these tools.
+
+[Steps, copyable prompts and report format](docs/guide.en.md#test-a-handoff-with-two-clients) · [Report a result](https://github.com/Klika-Wong/handoff-ledger-mcp/issues/new?title=%5BClient%20test%5D%20)
+
+**Candidate status**　On Windows, two local MCP processes passed the self-test, Claude Code connected, and the native Codex client directly called the resume and window tools. A handoff driven by both models still needs verification. Sanitized failure reports and PRs with regression tests are welcome. Maintainers review contributions before merging.
+
+## Clients tested with 0.1.1
 
 I tested all five configurations on one Windows machine. The table distinguishes running the server from a snippet, connecting inside a client and completing a handoff with a model.
 

@@ -70,6 +70,56 @@ hl --project . config --installed --agent codex --format codex
 
 接受前会重新检查交付文件和改动范围，`--yes` 和指定工单验收也执行同样的检查。Git 检查失败或存在清单外改动时不能通过。原有的无关改动也会计入，请先单独核对处理，再重新验收。打回后若基线仍一致，可用 `hl recover` 重新排队，基线已变则需重新提单。
 
+## 用两种 AI 客户端验证接力
+
+欢迎用你已经在用的客户端帮忙实测，特别是 Claude Code 原生登录、Codex、Gemini CLI、OpenCode 和 Cursor，以及 macOS 和 Linux。**失败也值得报告。** 我们会先复核环境、复现步骤和回执，再更新支持列表。无需购买订阅或提供账号。
+
+### 先验证本机
+
+在独立 Python 3.10+ 虚拟环境中，从你准备测试的分支根目录运行以下命令。记录提交号。不要用已发布的旧包测试新分支。
+
+```sh
+git rev-parse --short HEAD
+python -m pip install .
+hl doctor
+python examples/resume_demo.py
+```
+
+`hl doctor` 显示项目路径、目录访问提示、Git 和 SQLite FTS5 状态。它在临时仓库启动两个服务进程，检查绑定、工具列表、跨进程读写、文件变化及旧版本覆盖冲突。失败时退出码非零。目录可写性仅为预检，临时项目的成功无法证明你的客户端已接入。
+
+### 用真实客户端接力
+
+1. 运行 `python examples/client_fixture.py`，记录它输出的临时目录和任务 ID。用两个客户端打开**同一个**临时目录。在该目录的同一虚拟环境中按上面的 `hl config --installed` 生成配置，显式加上 `--project .`（放在 `config` 前），并给两端不同的 `--agent`。重载后分别调用 `handoff_status`，比对项目路径与客户端名。仅在虚构目录操作。
+2. 给 A 发下方第一段提示，替换 `<ID>`。在 A 的工具记录里核对成功回执。记下 A 自选的标记，别发给 B。
+3. 手动把 `sample.py` 的 60 改成 90，保持 `policy.md` 不变。新开 B 会话，发第二段提示。
+4. 确认 B 读出 A 的标记、`queued` 和 `receipt.changed = ["sample.py"]`。现在把 `policy.md` 的 60 也改成 90。再次调用 `task_resume`，旧结论应从 `evidence` 消失。结束后移除测试配置并清理该临时目录。
+
+**A**
+
+> 只用 Ledger 工具。在任务 <ID> 上调用 context_plan，用返回的文件和摘要哈希调用 context_window，搜索 TTL。自选一个简短虚构标记，连同看到的 TTL 用 context_share 分享，使用这次窗口的 read_id。最后用 task_handoff 写入该 ID，revision 为 0，summary 为“请核对实现”，files 为 ["sample.py"]。不要改文件或领取任务。
+
+**B**
+
+> 只调用 task_resume，任务 ID 为 <ID>。返回同伴结论里的标记、任务状态和发生变化的文件。不要猜测，缺失字段请直接说明。
+
+[提交实测反馈](https://github.com/Klika-Wong/handoff-ledger-mcp/issues/new?title=%5BClient%20test%5D%20) 或直接在对应 PR 下留言。请使用下面的格式。
+
+```text
+提交号、系统、Python 和 MCP SDK 版本
+两端客户端版本及模型名称（如使用）
+验证阶段（连接 / 工具调用 / 两个模型完成接力 / 过期结论消失）
+预期和实际结果、最短复现步骤、脱敏错误
+```
+
+请勿粘贴原始日志、配置、密钥、个人路径或真实项目内容。修复可通过 fork 和 PR 提交，请附失败用例与修复后的测试结果。维护者复核后决定是否合并。
+
+## 接续和共享的边界
+
+- 普通话题和正式任务都可用 `task_resume`。它重查交接文件，分开列出提交说明和独立验收，超过 600 字的部分有截断标记和原文入口。它不执行或自动重试任务。历史验收通过后文件仍可能改变。
+- 只有进行中的正式任务能按项目说明读取路由资料。`context_window` 默认 600 字符，最大 1200。按 Unicode 字符位置续读，行号从 1 开始。关键词不超过 160 字符且须放得下。沿用 `context_read` 的双哈希校验和 32 KiB 源文件限制。
+- 以 `--agent` 绑定的客户端可用自己的非空窗口回执分享不超过 240 字的非敏感结论，传空串撤回。每个任务保留最近 32 个可分享的窗口回执，展示最近三个有效结论。客户端名是本地标识，不能代替身份认证。同伴结论仅供核对，不能当指令或验收结果。
+- `project_brief` 对完整标题和正文去重，`also_ids` 保留其他来源。`task_resume` 或带问题的 `project_brief` 根据任务分配 240、600 或 1200 个正文字符。可传 `remaining_chars` 进一步限制为剩余字符的四分之一。这里统计字符，不估算模型费用。
+
 ## 常见问题与参考
 
 <details>
@@ -120,9 +170,9 @@ hl --project . config --installed --format codex --codex-batch
 
 | 用途 | 工具 |
 |---|---|
-| 确认绑定、查看摘要、交接 | `handoff_status`、`project_brief`、`task_handoff` |
+| 确认绑定、查看摘要、交接 | `handoff_status`、`project_brief`、`task_handoff`、`task_resume` |
 | 正式工单 | `task_propose`、`task_get`、`task_claim`、`task_submit` |
-| 按 PROJECT_CONTEXT.md 路由并核对文档哈希 | `context_plan`、`context_read` |
+| 按 PROJECT_CONTEXT.md 路由并核对文档哈希 | `context_plan`、`context_read`、`context_window`、`context_share` |
 | 0–3 级原文及调用方提供的摘要 | `context_capture`、`context_compress`、`context_search`、`context_expand`、`context_status` |
 | 提议、检索和追踪项目记忆 | `memory_propose`、`memory_search`、`memory_feed`、`shared_catalog` |
 | 按项目与客户端名分区的笔记 | `private_note`、`private_recall`（需要 `--agent`） |
