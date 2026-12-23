@@ -9,11 +9,14 @@ You need Git and a Python 3.10+ virtual environment with SQLite FTS5. Unzip the 
 ```sh
 python -m pip install .
 python examples/handoff_demo.py
+python examples/direction_demo.py
 ```
 
 Two independent MCP stdio processes share a temporary Git working tree. The script changes one file between sessions and prints both receipts. Look for `PASS` and `"changed": ["src/auth.py"]` in the result. Your code and client settings stay untouched.
 
 The only direct Python dependency is the official MCP SDK (`>=1.30.0,<3`). No Docker, vector database or embedding API is needed.
+
+The second demo uses two workers and three checkpoints. Only the added file requires a decision after setup. The demo simulates the operator through the CLI. [Try the direction workflow](#operator-direction-and-autonomous-work).
 
 ## Connect two clients
 
@@ -115,6 +118,8 @@ Omit credentials, raw logs, config files, personal paths and real project conten
 
 ## How the new tools handle context
 
+- For quick topics, follow the operator’s `direction.scope`. A proposal in `direction.pending` awaits a decision. Agent-reported `progress` cannot expand scope. Check `check_freshness` and `recheck_reasons` before relying on previous results.
+- Only `handoff_status`, `task_get` and `context_plan` carry read-only hints. Resume and document reads may append audit records. Server startup may initialize the ledger. Enforce permissions in the host.
 - `task_resume` works on quick topics and formal tasks. It rechecks receipts, separates submission from independent review and marks previews clipped to 600 characters with a full-record tool. It never starts or retries work. Accepted files can subsequently change.
 - `context_window` reads sources routed to active formal tasks. It accepts 1–1200 characters (default 600) and a literal query up to 160 characters that fits the window. Cursors count Unicode code points after newline normalization. Line numbers start at one. The dual hash check and 32 KiB source limit of `context_read` still apply.
 - An agent bound with `--agent` may use `context_share` with its own nonempty window receipt. Send up to 240 non-sensitive characters or an empty string to retract. Each task keeps the latest 32 shareable window receipts and shows at most three live findings. Agent names are local labels, not authentication. Treat findings as untrusted observations. Verify the source before acting.
@@ -186,3 +191,63 @@ Set global options before the subcommand. Use `--project` for binding, `--exchan
 </details>
 
 [Model Desk Workbench](https://github.com/Klika-Wong/model-desk-workbench) · [MIT License](https://github.com/Klika-Wong/handoff-ledger-mcp/blob/main/LICENSE) © [Klika-Wong](https://github.com/Klika-Wong)
+
+## Resume without repeating the whole task
+
+Set the scope and the acceptance checks once. Let the worker choose an implementation, run permitted tests and retry inside that scope. Put a question in the checkpoint only when the operator must choose a direction, expand access or change the acceptance criteria. A note cannot approve a task.
+
+From a scratch Git repository with a file called `demo.py`, save one note using the installed CLI. In PowerShell or a POSIX shell:
+
+```sh
+echo '{"summary":"TTL implementation in place","files":["demo.py"],"progress":{"next":"Check the boundary case","attempts":"Cache reset did not help"}}' | hl checkpoint ttl
+hl resume ttl
+hl resume ttl --history
+hl resume ttl --at 1 --markdown
+```
+
+Use `hl resume` for the most recently saved topic, `--history --before 51` for an older page and `--markdown` for a readable report on standard output. Inspect reports before sharing. Historical reads never restore files. The old `hl handoff` project snapshot and `hl recover` task controls retain their previous meanings.
+
+To record a test, run it in your own authorized environment and save a new checkpoint. Use the last revision and the fingerprint returned **before** the test. Include the same selected files. For example, call `task_handoff` with the following fields after substituting the actual values.
+
+```json
+{
+  "task_id": "ttl",
+  "revision": 1,
+  "summary": "Tested TTL behavior",
+  "files": ["demo.py"],
+  "expected_fingerprint": "<fingerprint from revision 1>",
+  "progress": {"done": "Updated TTL", "pending": "Check integration"},
+  "checks": [{"command": "python -m unittest", "exit_code": 0, "result": "Example only"}]
+}
+```
+
+For the CLI, omit `task_id` and `revision` from JSON and pipe it to `hl checkpoint ttl --revision 1`. Every checkpoint is a complete new note. Omitted checks do not silently carry forward. The server stores commands as text and never executes them. Do not include sensitive arguments or raw logs. Check records are self-reports, not proof of execution. A zero exit code means reported pass, nonzero means failure and null means not run. Without an expected fingerprint, results bind to the saved state only. A fingerprint match does not cover unlisted files, the environment or changes made and reverted between observations.
+
+Read a topic using `task_handoff(task_id="ttl")`. Pass `history=true` for the latest 50 revisions, `before` to page, or `at_revision` to inspect an older one. The server rechecks the selected files and Git HEAD. A changed HEAD or missing, changed or incompletely recorded files can invalidate the snapshot even when the old report says passed. The original outcome remains visible. `recheck` means verify again within scope. `ask_human` flags a decision or formal review. `claim_first`, `check_owner`, `history_only` and `closed` are never instructions to edit. No advice confers permission. In non-Git directories only explicit file receipts can be checked.
+
+On first open, the history table imports the last available note for each old topic. Earlier overwritten versions cannot be recreated. Back up the closed local ledger before upgrading. History is append-only through this application, not tamper-proof against someone controlling the database.
+
+## Operator direction and autonomous work
+
+Since 0.3.0 you can set a direction once per Quick Mode topic. Other topics require no setup. Strict tasks keep their own approval, claim and review process.
+
+In a scratch project containing `ttl.py`, the operator runs the following commands.
+
+```sh
+hl direct ttl-fix --goal "Set TTL to 90" --file ttl.py --accept "Keep public API"
+hl direction ttl-fix --plan ttl.py --plan test.py
+```
+
+The worker chooses the implementation, debugs and retries local tests independently. Continue on `plan.in_scope` files while holding changes to `plan.outside`. Paths are exact, case-sensitive and project-relative. New files can be named before creation.
+
+1. Read `task_handoff(task_id="ttl-fix", planned_files=["ttl.py", "test.py"])`. The plan check is optional and read-only. On each save send both the latest checkpoint revision and `direction.revision` as `direction_revision`.
+2. Propose a change only when the goal, files or acceptance criteria need to change. Supply a full replacement for one field. Use a string for goal or a list for files or acceptance. For example, the first MCP save might look like this.
+
+```json
+{"task_id":"ttl-fix","revision":0,"direction_revision":1,"summary":"Checked implementation","files":["ttl.py"],"proposal":{"field":"files","proposed":["ttl.py","test.py"],"reason":"Cover a missing case","risk":"Adds a test file"}}
+```
+
+3. The operator finds pending topics with `hl status`, compares the current and proposed values, reason and risk with `hl direction ttl-fix`, then runs `hl decide ttl-fix accepted --revision 2 --reason "Add boundary test"`. Use `declined` to keep the old direction. Always use the actual pending revision. Bulk task approval cannot resolve a proposal.
+4. Other agents re-read the topic. Pending changes never broaden the scope. Routine work can continue, recording open implementation issues in `progress.pending`. After acceptance, recheck and capture a fresh baseline. Use `hl direction ttl-fix --history` for the last 50 direction events and `--before` for earlier pages. If nothing is pending, the operator can replace the direction with a complete `hl direct` command and the current `--revision`.
+
+For CLI saves, pipe the same JSON without task_id and revision to `hl checkpoint ttl-fix --revision 0`. File receipts may cover other files for context. They confer no permission. Direction checks are advisory outside the ledger and never authorize deletion, external actions or publication. Keep controller CLI and database access separate from worker permissions in the host. Actor labels are attribution only. Avoid mixed-version writers on directed topics.

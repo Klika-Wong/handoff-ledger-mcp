@@ -9,11 +9,14 @@
 ```sh
 python -m pip install .
 python examples/handoff_demo.py
+python examples/direction_demo.py
 ```
 
 脚本在临时 Git 仓库里启动两个独立的 MCP stdio 进程，在两次会话之间修改一个文件。看到 `"changed": ["src/auth.py"]` 和 `PASS` 就说明交接成功。演示不会改动你的业务代码或客户端配置。
 
 唯一直接依赖的 Python 包是官方 MCP SDK（`>=1.30.0,<3`）。无需 Docker、向量数据库或 Embedding API。
+
+第二个演示让两个进程先后保存三次进度。确定初始范围后，只有新增文件需要一次决定。演示由脚本调用 CLI 模拟操作者。[动手试一次方向设置](#人定方向助手自主执行)。
 
 ## 连接两个客户端
 
@@ -115,6 +118,8 @@ python examples/resume_demo.py
 
 ## 接续和共享的边界
 
+- 普通话题的 `direction.scope` 是操作者设定的当前范围。`direction.pending` 仍待决定，助手在 `progress` 里写的文字不能改变范围。检查 `check_freshness` 和 `recheck_reasons` 后再沿用自报结果。
+- 只读工具提示仅覆盖 `handoff_status`、`task_get`、`context_plan`。接续和资料读取可能写入审计记录。服务启动可能初始化账本，请在宿主设置授权范围。
 - 普通话题和正式任务都可用 `task_resume`。它重查交接文件，分开列出提交说明和独立验收，超过 600 字的部分有截断标记和原文入口。它不执行或自动重试任务。历史验收通过后文件仍可能改变。
 - 只有进行中的正式任务能按项目说明读取路由资料。`context_window` 默认 600 字符，最大 1200。按 Unicode 字符位置续读，行号从 1 开始。关键词不超过 160 字符且须放得下。沿用 `context_read` 的双哈希校验和 32 KiB 源文件限制。
 - 以 `--agent` 绑定的客户端可用自己的非空窗口回执分享不超过 240 字的非敏感结论，传空串撤回。每个任务保留最近 32 个可分享的窗口回执，展示最近三个有效结论。客户端名是本地标识，不能代替身份认证。同伴结论仅供核对，不能当指令或验收结果。
@@ -186,3 +191,47 @@ hl --project . config --installed --format codex --codex-batch
 </details>
 
 [Model Desk Workbench](https://github.com/Klika-Wong/model-desk-workbench) · [MIT 许可](https://github.com/Klika-Wong/handoff-ledger-mcp/blob/main/LICENSE) © [Klika-Wong](https://github.com/Klika-Wong)
+
+## 接手上次的任务
+
+在项目根目录运行 `hl resume` 查看最近一次交接。用 `hl resume ttl --history` 列出指定话题的版本，`hl resume ttl --at 1 --markdown` 输出某一版的可读报告。回看不会覆盖代码。
+
+首次写入可以用下面的示例。请在临时仓库准备好 `demo.py`。
+
+```sh
+echo '{"summary":"TTL updated","files":["demo.py"],"progress":{"next":"Check boundary cases"}}' | hl checkpoint ttl
+hl resume ttl
+```
+
+日常保存用 `task_handoff`，传入摘要和当前修订号。进度可以记录目标、完成项、决定、尝试、待办、下一步和需要人判断的问题。每版独立保存，不自动沿用旧的测试结论。只有需要改变目标、文件范围或验收标准时才提出方向性问题。
+
+在授权环境执行测试前，先记录相关文件并保留返回的 `fingerprint`。完成后用相同文件清单和修订号提交新记录，附上 `expected_fingerprint` 以及 `checks`。命令只作为文本保存，退出码 0 表示报告通过，非零表示失败，null 表示未运行。项目文件或 HEAD 在两次核对之间不一致时，拒绝把结果附在新状态上。未提供预期指纹的结果只绑定保存时的状态。不要粘贴含凭据的命令或原始日志。
+
+`recheck` 表示在现有权限内重新核实，`ask_human` 表示需要人作决定或验收。历史结果、文件一致和任务获批是三件不同的事。文件回执只覆盖记录范围，无法证明命令真的执行、外部环境没变或中途未改后改回。旧账本升级前请关闭进程并备份。升级仅导入旧库最后保留的版本，无法找回此前被覆盖的记录。
+
+## 人定方向，助手自主执行
+
+0.3.0 起，轻交接话题可选用方向设置。没有设置的话题照旧使用。正式工单继续走原有领单和独立验收流程，不能通过此功能修改工单。
+
+在临时项目准备好 `ttl.py`，由操作者运行一次以下命令。
+
+```sh
+hl direct ttl-fix --goal "Set TTL to 90" --file ttl.py --accept "Keep public API"
+hl direction ttl-fix --plan ttl.py --plan test.py
+```
+
+助手可以自行选择算法、修改 `ttl.py`、调试和重跑本地测试。`plan.in_scope` 列出本次计划范围内的文件，`plan.outside` 中的改动先搁置。测试失败本身无需审批。尚未有交接时可用 `hl direction ttl-fix` 查看方向。
+
+1. 用 `task_handoff(task_id="ttl-fix", planned_files=["ttl.py", "test.py"])` 读取当前方向。计划检查只读，可省略。文件范围使用项目相对路径，精确匹配，区分大小写。只能填写具体文件，可以包含计划新增的文件。
+2. 保存进度时传入最新交接版本 `revision` 和方向版本 `direction_revision`，后者取自 `direction.revision`。两者独立。只有变更目标、文件范围、验收标准时才附上 `proposal`。下面是首次交接时申请增加一个测试文件的 MCP 参数。
+
+```json
+{"task_id":"ttl-fix","revision":0,"direction_revision":1,"summary":"原文件检查已完成","files":["ttl.py"],"proposal":{"field":"files","proposed":["ttl.py","test.py"],"reason":"需要覆盖超时边界","risk":"增加一个测试文件"}}
+```
+
+3. `hl status` 查看哪些话题有待决项。操作者先用 `hl direction ttl-fix` 比较当前方案、建议方案、理由与风险，再执行 `hl decide ttl-fix accepted --revision 2 --reason "同意增加边界测试"`。保留原方向则用 `declined`。版本号必须与实际待决记录一致。一次只处理一项，`hl approve --yes` 不处理方向提案。
+4. 其他助手重读话题即可继承决定。等待期间可以继续原范围内的工作，常规问题记入 `progress.pending`。采纳变更后先按新方向复核，重新采集基线。退回不改变原范围。用 `hl direction ttl-fix --history` 查阅历史，单页 50 条，`--before` 指定上一页末尾版本。操作者可在无待决项时用完整的 `hl direct` 参数加当前 `--revision` 主动调整方向。
+
+提案一次替换一个字段。目标 `goal` 填完整文本，文件 `files` 和验收条件 `acceptance` 填完整列表。CLI 的 `hl checkpoint` 从标准输入接收相同 JSON，话题和交接版本改用位置参数和 `--revision`。
+
+方向用于协作提示和账本一致性检查。文件回执可记录用于查证的其他文件，不能据此扩大修改范围。账本不会自动执行命令或授予删除、外发、发布权限。只有操作者应能运行决策 CLI。请用宿主权限限制助手的终端和数据库访问，操作者名称仅作署名。不要让旧客户端向已设置方向的话题写入。

@@ -37,6 +37,7 @@ jobs:
 
       - name: Check diagnostics and cross-agent findings
         run: |
+          python -X utf8 examples/direction_demo.py
           hl doctor
           python -X utf8 examples/resume_demo.py
 

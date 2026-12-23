@@ -18,7 +18,7 @@ _NEXT = {
 def resume(exchange: Exchange, task_id: str) -> dict:
     note = exchange.task_handoff(task_id)
     formal = note["mode"] == "strict"
-    if not formal and not note["revision"]:
+    if not formal and not note["revision"] and not note.get("direction"):
         raise ConnectorError("unknown task or handoff topic")
     task = exchange.get(task_id) if formal else {}
     state = task.get("state", "handoff")
@@ -33,6 +33,21 @@ def resume(exchange: Exchange, task_id: str) -> dict:
         next_action=_NEXT[state],
         warnings=[],
     )
+    # Keep the operator's current scope separate from self-reported progress.
+    for key in ("direction", "progress", "recommended_action", "check_freshness",
+                "check_source", "recheck_reasons", "saved_at"):
+        if key in note:
+            result[key] = note[key]
+    if not formal:
+        if note.get("direction", {}).get("pending"):
+            result["warnings"].append("direction_pending")
+            result["next_action"] = "Keep working within the current scope. The proposed change awaits a decision."
+        elif note["recommended_action"] == "ask_human":
+            result["next_action"] = "Check the open question with the operator."
+        elif not note["revision"]:
+            result["next_action"] = "Review the operator's scope before starting."
+        if note["revision"] and (note["recommended_action"] == "recheck" or note["recheck_reasons"]):
+            result["next_action"] = "Recheck the saved checkpoint. " + result["next_action"]
     if formal:
         body = task["body"]
         result.update(

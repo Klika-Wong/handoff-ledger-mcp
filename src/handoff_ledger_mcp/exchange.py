@@ -14,7 +14,7 @@ import re
 import sqlite3
 import uuid
 
-from . import git_state, receipts, task_evidence
+from . import checkpoints, directions, git_state, receipts, task_evidence
 from .brief import read_brief
 from .context_routes import load_source, plan_context
 from .evidence import EvidenceError, build_manifest, verify_manifest
@@ -42,6 +42,15 @@ def text(value: object, limit: int = 4000) -> str:
         raise ConnectorError("expected nonempty bounded text")
     return value
 
+
+def validated(value, limit):
+    value = text(value, limit)
+    labels = set(_sensitive_labels(value)) - {
+        "windows_absolute_path", "unix_absolute_path", "email",
+    }
+    if labels or _HANDOFF_SECRET_PATTERN.search(value):
+        raise ConnectorError("handoff rejected: summary contains suspected credentials or private keys")
+    return value
 
 class Exchange:
     """Atomic SQLite-backed task exchange and handoff ledger bound to one project root."""
@@ -111,6 +120,8 @@ class Exchange:
             }
             if "receipt" not in handoff_cols:
                 db.execute("ALTER TABLE task_handoffs ADD COLUMN receipt TEXT")
+            checkpoints.initialize(db)
+            directions.initialize(db)
             db.execute(
                 "CREATE TABLE IF NOT EXISTS history_task_clock(id TEXT PRIMARY KEY, at TEXT NOT NULL)"
             )
@@ -174,6 +185,64 @@ class Exchange:
         if (self.project / ".git").exists():
             body["git_head"] = git_state.head(self.project)
 
+    def handoff_history(self, task_id: str, *, before: int | None = None) -> list[dict]:
+        """Newest first, up to 50 rows. Omit before for the first page."""
+        text(task_id, 64)
+        with self.connect() as db:
+            rows = db.execute(
+                "SELECT revision, author, summary, receipt FROM handoff_history "
+                "WHERE task_id=? AND (? IS NULL OR revision < ?) ORDER BY revision DESC LIMIT 50",
+                (task_id, before, before),
+            )
+            return [dict(revision=row["revision"], author=row["author"],
+                         summary_preview=row["summary"][:200],
+                         saved_at=checkpoints.metadata(row["receipt"]).get("saved_at"))
+                    for row in rows]
+
+    def direction_history(self, topic, before=None):
+        with self.connect() as db:
+            return directions.history(db, text(topic, 64), before)
+
+    def direction_topics(self):
+        with self.connect() as db:
+            return directions.topics(db)
+
+    def set_direction(self, topic, goal, files, acceptance, *, revision=0, actor="maintainer"):
+        """Operator CLI only. A replacement requires the latest direction revision."""
+        validated(topic, 64)
+        scope = {key: directions.field(self, key, value, validated)
+                 for key, value in dict(goal=goal, files=files, acceptance=acceptance).items()}
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if db.execute("SELECT 1 FROM tasks WHERE id=?", (topic,)).fetchone():
+                raise ConnectorError("formal tasks keep their approved specification")
+            current = directions.read(db, topic)
+            directions.expect(current, revision)
+            if current and current["pending"]:
+                raise ConnectorError("decide the pending proposal first")
+            if current and current["scope"] == scope:
+                return current
+            return directions.append(db, topic, current, "set", scope, validated(actor, 100), "")
+
+    def decide_direction(self, topic, revision, verdict, reason, actor="maintainer"):
+        """Resolve one exact pending change without affecting any other task."""
+        validated(topic, 64)
+        if verdict not in ("accepted", "declined"):
+            raise ConnectorError("choose accepted or declined")
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            current = directions.read(db, topic)
+            directions.expect(current, revision)
+            if not current or not current["pending"]:
+                raise ConnectorError("no pending direction proposal")
+            proposal = current["pending"]
+            scope = dict(current["scope"])
+            if verdict == "accepted":
+                key = proposal["field"]
+                scope[key] = directions.field(self, key, proposal["proposed"], validated)
+            return directions.append(db, topic, current, verdict, scope,
+                                     validated(actor, 100), validated(reason, 1000))
+
     def task_handoff(
         self,
         task_id: str = "default",
@@ -181,75 +250,123 @@ class Exchange:
         revision: int = 0,
         author: str = "",
         files: list[str] | None = None,
+        *,
+        progress: dict | None = None,
+        checks: list[dict] | None = None,
+        at_revision: int | None = None,
+        expected_fingerprint: str | None = None,
+        direction_revision: int | None = None,
+        proposal: dict | None = None,
+        planned_files: list[str] | None = None,
     ) -> dict:
-        """Read or update an optimistic-locked handoff note with automatic SHA-256 file receipt.
-
-        Works in zero-friction mode for any topic/slug (default: ``"default"``) without
-        requiring a pre-enqueued task, and automatically links to formal tasks when
-        ``task_id`` matches an enqueued task ID.
-        """
+        """Read the latest note, inspect history, or append with optimistic locking."""
         task_id = text(task_id, 64)
         if summary is not None:
-            text(summary, 4000)
-            sensitive = set(_sensitive_labels(summary)) - {
-                "windows_absolute_path",
-                "unix_absolute_path",
-                "email",
-            }
-            if sensitive or _HANDOFF_SECRET_PATTERN.search(summary):
-                raise ConnectorError(
-                    "handoff rejected: summary contains suspected credentials or private keys"
-                )
+            validated(task_id, 64)
+            if author:
+                validated(author, 100)
+        if at_revision is not None and (summary is not None or type(at_revision) is not int or at_revision < 1):
+            raise ConnectorError("at_revision is a positive read-only selector")
+        if planned_files is not None and (summary is not None or at_revision is not None):
+            raise ConnectorError("planned_files requires a current read")
+        if summary is None and (proposal is not None or direction_revision is not None):
+            raise ConnectorError("a direction proposal requires a checkpoint")
+        if summary is None and any(v is not None for v in (progress, checks, expected_fingerprint)):
+            raise ConnectorError("writing progress or checks requires a summary")
+        if summary is not None:
+            validated(summary, 4000)
+            if files is not None and (not isinstance(files, list) or not all(isinstance(x, str) for x in files)):
+                raise ConnectorError("files must be a list of paths")
+            progress, checks = checkpoints.normalize(progress, checks, validated)
         with self.connect() as db:
-            if summary is not None:
-                db.execute("BEGIN IMMEDIATE")
-            has_task = bool(
-                db.execute("SELECT 1 FROM tasks WHERE id=?", (task_id,)).fetchone()
-            )
-            mode = "strict" if has_task else "ad-hoc"
+            db.execute("BEGIN IMMEDIATE" if summary is not None else "BEGIN")
+            task = db.execute("SELECT state FROM tasks WHERE id=?", (task_id,)).fetchone()
+            state = task["state"] if task else None
+            mode = "strict" if task else "ad-hoc"
             row = db.execute(
                 "SELECT revision, author, summary, receipt FROM task_handoffs WHERE task_id=?",
                 (task_id,),
             ).fetchone()
-            current = (
-                dict(row)
-                if row
-                else dict(revision=0, author="", summary="", receipt=None)
-            )
+            latest = row["revision"] if row else 0
+            direction = directions.read(db, task_id) if not task else None
             if summary is None:
-                return dict(
-                    task_id=task_id,
-                    mode=mode,
-                    revision=current["revision"],
-                    author=current["author"],
-                    summary=current["summary"],
-                    receipt=receipts.read(self.project, current["receipt"]),
-                )
-            if revision != current["revision"]:
+                if at_revision is not None:
+                    row = db.execute(
+                        "SELECT revision, author, summary, receipt FROM handoff_history "
+                        "WHERE task_id=? AND revision=?", (task_id, at_revision),
+                    ).fetchone()
+                    if not row:
+                        raise ConnectorError("unknown handoff revision")
+                current = dict(row) if row else dict(revision=0, author="", summary="", receipt=None)
+                raw = current.pop("receipt")
+                report = receipts.read(self.project, raw)
+                info = checkpoints.assess(checkpoints.metadata(raw), report, checkpoints.head(self.project),
+                                          state, current["revision"] != latest)
+                saved_revision = checkpoints.metadata(raw).get("direction_revision")
+                if at_revision is not None:
+                    direction = directions.read(db, task_id, saved_revision) if saved_revision else None
+                    if direction:
+                        info["recommended_action"] = "history_only"
+                        info["historical"] = True
+                if direction:
+                    info["direction"] = direction
+                    if not info["historical"] and latest and (saved_revision or 0) < direction["basis"]:
+                        info["recheck_reasons"].append("direction_changed")
+                        if info["checks"]:
+                            info["check_freshness"] = "needs_recheck"
+                        info["recommended_action"] = "recheck"
+                if planned_files is not None:
+                    advice = directions.advise(self, direction, planned_files, validated)
+                    info["plan"] = advice
+                    if advice["outside"]:
+                        info["recommended_action"] = "ask_human"
+                return dict(task_id=task_id, mode=mode, receipt=report, **current, **info)
+            if type(revision) is not int or revision != latest:
                 raise ConnectorError(
-                    f"handoff conflict: expected revision {current['revision']}, got {revision}; "
+                    f"handoff conflict: expected revision {latest}, got {revision}; "
                     "re-read the latest handoff and merge before updating"
                 )
+            payload = json.dumps([task_id, author, summary, progress, checks, files], ensure_ascii=False)
             if db.execute(
                 "SELECT 1 FROM tasks WHERE claim IS NOT NULL AND instr(?, claim) > 0 LIMIT 1",
-                (summary,),
+                (payload,),
             ).fetchone():
                 raise ConnectorError("remove the claim credential from the handoff summary")
+            if direction:
+                directions.expect(direction, direction_revision)
+                if progress.get("question"):
+                    raise ConnectorError("use proposal for direction changes and pending for routine work")
+                if progress.get("goal", direction["scope"]["goal"]) != direction["scope"]["goal"]:
+                    raise ConnectorError("goal differs from direction; propose a change first")
+                if proposal is not None:
+                    direction = directions.propose(self, db, task_id, direction, proposal,
+                                                   author or "worker", validated)
+            elif proposal is not None or direction_revision is not None:
+                raise ConnectorError("requires a Quick Mode direction set by the operator")
+            before = checkpoints.head(self.project)
             receipt_obj = receipts.capture(self.project, self._storage_prefixes(), files)
-            receipt_json = json.dumps(receipt_obj, ensure_ascii=False)
+            after = checkpoints.head(self.project)
+            checkpoints.stamp(receipt_obj, before, after, progress, checks)
+            report = receipts.report(self.project, receipt_obj, recheck=False)
+            info = checkpoints.assess(receipt_obj["checkpoint"], report, after, state)
+            if direction:
+                receipt_obj["checkpoint"]["direction_revision"] = direction["revision"]
+                info["direction"] = direction
+            if expected_fingerprint is not None:
+                previous = checkpoints.metadata(row["receipt"]) if row else {}
+                if direction and previous.get("direction_revision", 0) < direction["basis"]:
+                    raise ConnectorError("direction changed; capture a fresh baseline before checks")
+                if (not expected_fingerprint or expected_fingerprint != previous.get("fingerprint")
+                        or expected_fingerprint != info["fingerprint"] or info["recheck_reasons"]
+                        or previous.get("head_unstable") or not receipts.read(self.project, row["receipt"])["verified"]):
+                    raise ConnectorError("snapshot changed or incomplete; recheck before recording results")
             db.execute(
                 "INSERT OR REPLACE INTO task_handoffs(task_id, revision, author, summary, receipt) "
                 "VALUES (?,?,?,?,?)",
-                (task_id, revision + 1, author, summary, receipt_json),
+                (task_id, revision + 1, author, summary, json.dumps(receipt_obj, ensure_ascii=False)),
             )
-            return dict(
-                task_id=task_id,
-                mode=mode,
-                revision=revision + 1,
-                author=author,
-                summary=summary,
-                receipt=receipts.report(self.project, receipt_obj, recheck=False),
-            )
+            return dict(task_id=task_id, mode=mode, revision=revision + 1, author=author,
+                        summary=summary, receipt=report, **info)
 
     def list_handoffs(self, limit: int | None = 50) -> list[dict]:
         """List recorded handoff threads (both ad-hoc zero-friction and formal task handoffs)."""
