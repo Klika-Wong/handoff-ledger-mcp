@@ -356,6 +356,7 @@ class MemoryFlow:
     def get_settings(self):
         return dict(self.settings)
 
+    @_serialized
     def update_settings(self, new_settings, grant_token=None, *, actor="user"):
         if not isinstance(new_settings, dict):
             raise MemoryFlowError("new_settings must be a JSON object")
@@ -365,7 +366,7 @@ class MemoryFlow:
             {"settings", "update_settings"},
             purpose="update_settings",
         )
-        previous = dict(self.settings)
+        previous = self._load_settings()
         merged = dict(previous)
         merged.update(new_settings)
         self._validate_settings(merged)
@@ -413,6 +414,7 @@ class MemoryFlow:
         payload = {"grants": grants} if self._grants_wrapped else grants
         self._write_json(self.grants_path, payload)
 
+    @_serialized
     def issue_grant(self, target, ttl_seconds=600):
         if not isinstance(target, str) or not target.strip():
             raise MemoryFlowError("grant target must not be empty")
@@ -467,6 +469,7 @@ class MemoryFlow:
             "expires_at": record.get("expires_at"),
         }
 
+    @_serialized
     def consume_grant(self, token, target):
         return self._consume_grant(token, {str(target)}, purpose="consume")
 
@@ -531,10 +534,10 @@ class MemoryFlow:
             handle.flush()
             os.fsync(handle.fileno())
 
-    @_serialized
     def _append_raw(self, *, actor, event_type, kind, payload, entry_id=None,
                     evidence=None, fact_time="unknown", scope="project",
                     grant=None, commit=True):
+        # Both callers hold the store writer lock through validation and fsync.
         actor_text = str(actor).strip()
         if not actor_text:
             raise MemoryFlowError("actor must not be empty")
@@ -574,6 +577,7 @@ class MemoryFlow:
             self._version_control_commit(f"event {event_type} {entry_id or ''}".strip())
         return event
 
+    @_serialized
     def append_event(self, actor, event_type, kind, payload, *, entry_id=None,
                      evidence=None, fact_time="unknown", grant_token=None):
         if not isinstance(event_type, str) or event_type not in EVENT_TYPES:
@@ -617,6 +621,8 @@ class MemoryFlow:
                 raise MemoryFlowError(f"unknown entry_id: {entry_id}")
             # 授权与事件记录一律使用条目真实 kind，防止调用方伪造成 fact 绕过。
             kind = existing["kind"]
+            if event_type in ("confirm", "reject") and existing["stage"] != "candidate":
+                raise MemoryFlowError("review requires a pending candidate")
 
         grant = None
         if event_type == "confirm" and kind in ("decision", "agreement"):
@@ -924,7 +930,7 @@ class MemoryFlow:
         report = self._index()
         with closing(sqlite3.connect(self.index_path)) as db:
             db.row_factory = sqlite3.Row
-            sql = ("SELECT * FROM entries WHERE pinned=1 AND stage='active' AND scope='project' ORDER BY seq DESC LIMIT 5"
+            sql = ("SELECT * FROM entries WHERE pinned=1 AND stage='active' AND scope='project' ORDER BY seq DESC"
                    if pinned else "SELECT * FROM entries ORDER BY last_active_at DESC,seq DESC")
             return report, [self._row_to_entry(row) for row in db.execute(sql)]
 
@@ -1062,7 +1068,9 @@ class MemoryFlow:
         if not isinstance(data, dict):
             raise MemoryFlowError("cursors.json must contain a JSON object")
         # 兼容早期迁移脚本的 {"readers": {...}} 包装格式。
-        if set(data) == {"readers"} and isinstance(data["readers"], dict):
+        if (set(data) == {"readers"} and isinstance(data["readers"], dict)
+                and not any(isinstance(data["readers"].get(k), int)
+                            for k in ("seq", "last_seq", "cursor", "last_event_seq"))):
             self._cursors_wrapped = True
             return dict(data["readers"])
         self._cursors_wrapped = False
@@ -1073,7 +1081,7 @@ class MemoryFlow:
         self._write_json(self.cursors_path, payload)
 
     @_serialized
-    def feed(self, reader_id, advance=True):
+    def feed(self, reader_id, advance=True, *, ack_seq=None):
         reader = str(reader_id).strip()
         if not reader:
             raise MemoryFlowError("reader_id must not be empty")
@@ -1087,8 +1095,15 @@ class MemoryFlow:
                 if isinstance(value, int) and not isinstance(value, bool):
                     previous = max(0, value)
                     break
-        new_events = [event for event in events if event["seq"] > previous]
         latest = events[-1]["seq"] if events else 0
+        if ack_seq is not None:
+            if advance or type(ack_seq) is not int or not previous <= ack_seq <= latest:
+                raise MemoryFlowError("ack_seq requires advance=false and a current event position")
+            if ack_seq > previous:
+                cursors[reader] = {"seq": ack_seq, "updated_at": _iso(self._now())}
+                self._write_cursors(cursors)
+            previous = ack_seq
+        new_events = [event for event in events if event["seq"] > previous]
         next_cursor = new_events[-1]["seq"] if new_events else previous
         advanced = bool(advance and new_events)
         if advanced:
@@ -1108,6 +1123,7 @@ class MemoryFlow:
             "previous_cursor": previous,
             "latest_seq": latest,
             "advanced": advanced,
+            "acknowledged": ack_seq,
         }
 
     # -- 独立版本管理 ------------------------------------------------------

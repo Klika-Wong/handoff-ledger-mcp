@@ -2,6 +2,31 @@
 
 # 客户端接入与验收手册
 
+## 在同一个宿主里分开开发和审查
+
+并行临时工作可以让宿主为每个智能体单独启动一个 stdio 服务。用 `hl --project . config --installed --format codex --agent codex --isolated-instance` 生成配置。每次启动自动分配新身份。用 `handoff_status` 核对 identity 不同，private_scope 和 context_scope 均为 connection。原始归档、压缩摘要、私有笔记在该连接内可读，正常退出时清理。异常退出可能留下临时文件。任务、项目记忆和明确写入的交接仍共享。跨连接保留进度请主动用 task_handoff 保存脱敏摘要。
+
+共用同一条连接时服务无法区分调用方。此功能只隔离工具数据，拥有直接文件权限的程序仍受操作系统权限约束。需要持久化角色时使用下方具名模式，避免把同任务的共享归档当作私有笔记。两种模式互斥。
+
+以本地安装的 0.4.0 为例。在同一个 Git 工作树根目录分别生成配置，交给独立的客户端进程。一个进程只使用自己那份配置。
+
+```console
+hl --project . config --installed --format codex --agent codex --instance author --archive-task login
+hl --project . config --installed --format codex --agent codex --instance reviewer --archive-task login
+```
+
+1. 各自调用 `handoff_status`。确认项目路径相同，身份分别是 `codex:author` 和 `codex:reviewer`，归档范围都是 `login`。同一个 stdio 连接只有一个身份。宿主把子任务复用到同一连接时，先拆分连接。不要给同一个助手同时暴露两个角色的连接。
+2. 作者用 `private_note` 记草稿，用 `task_handoff` 写可共享的进度。审查者调用 `task_resume` 后检查文件变化和待答问题。两端都可以用 `memory_feed(reader_id="inbox", advance=false)` 预览。处理成功后，以同一个读取标识传 `advance=false, ack_seq=上次的 next_cursor`。这次返回的新事件仍待处理。崩溃重读可按 event_id 去重。兼容旧调用的默认 advance=true 在返回前推进游标。
+3. `--instance` 是稳定的角色名。重启使用原名可续读，复用相同名字和 reader_id 会共享进度。项目路径、home 或角色改变都会影响私有笔记分区。不同工作树默认不同账本。旧配置继续读旧分区，不会把旧笔记复制到新角色。
+4. `--archive-task` 只约束 capture、compress、search、expand、status 五个归档工具。省略任务时自动使用绑定值，传入其他任务会报错。具名实例没有绑定时，每次归档调用都要给 task_id。旧配置仍允许全项目归档检索。session_id 可进一步筛选。项目记忆和任务账本仍为共享数据。角色名只供本机分区，不能抵御有系统文件访问权的进程。
+
+### 关键决策和记忆复用
+
+- 先读操作者方向。接手时最多显示 5 条已生效的 decision 或 agreement，另有 5 条置顶和 3 条中英文关键词匹配的相关记忆。正文共享字符预算，按上述顺序分配，每条最多 400 字。预算为零时仍能看到决策 ID 和标题。see_pin 表示正文见置顶区。用 `memory_search(entry_id=...)` 读全文。decisions_omitted 大于零时用 `memory_search(decisions_only=true, limit=5, offset=0)`，按 next_offset 翻页。
+- 合并显示重复内容不会改写原始事件。同标题不同正文会提示核对，可能只是正常修订。候选提案可通过增量事件看见，未确认前不自动带入。记忆不能授权执行，也不能取代人工决策或独立验收。
+- 维护者可运行 `hl memory report` 查状态、重复数、可能冲突和读取统计。nonempty 表示有结果，无法证明模型采纳了内容。检查脱敏后，运行 `hl memory export ENTRY_ID --pool public`，再到另一个项目运行 `hl memory reuse entries/ENTRY_ID.json --pool public`。使用导出命令实际返回的相对路径。导出拒绝覆盖，同机 public 池位于本地 home。local 池位于项目下，parent 按父目录和项目名分区。复用只创建候选，由维护者查看 `hl memory list --stage candidate` 后分别决定是否 `hl memory approve ENTRY_ID`。
+- 在已安装本版本的源码目录运行 `python examples/roles_demo.py`，可用临时数据复测四角色并发，不访问模型服务。
+
 ## 不用 AI 账号，先跑一次演示
 
 准备 Git 和带 SQLite FTS5 的 Python 3.10+ 虚拟环境。下载并解压[项目源码](https://github.com/Klika-Wong/handoff-ledger-mcp/archive/refs/heads/main.zip)，在含有 `pyproject.toml` 的目录运行以下命令。
@@ -117,6 +142,8 @@ python examples/resume_demo.py
 请勿粘贴原始日志、配置、密钥、个人路径或真实项目内容。修复可通过 fork 和 PR 提交，请附失败用例与修复后的测试结果。维护者复核后决定是否合并。
 
 ## 接续和共享的边界
+
+接手时先看 `task_resume` 返回的 `direction.scope` 和 `recommended_action`。待决提案不扩大当前范围。保存时使用 `revision` 和 `direction.revision` 两个独立版本。方向改变后，即使文件未变，旧检查也要复核。查看完整命令和结果请再调用 `task_handoff`。当 `warnings` 包含 `context_unavailable` 时，当前无法确认资料是否可用，请检查路由。
 
 - 普通话题的 `direction.scope` 是操作者设定的当前范围。`direction.pending` 仍待决定，助手在 `progress` 里写的文字不能改变范围。检查 `check_freshness` 和 `recheck_reasons` 后再沿用自报结果。
 - 只读工具提示仅覆盖 `handoff_status`、`task_get`、`context_plan`。接续和资料读取可能写入审计记录。服务启动可能初始化账本，请在宿主设置授权范围。

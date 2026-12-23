@@ -17,7 +17,7 @@ Handoff Ledger is a local MCP server. Agents in **the same Git working tree** sh
 [![PyPI downloads](https://img.shields.io/pypi/dm/handoff-ledger-mcp)](https://pypistats.org/packages/handoff-ledger-mcp)
 [![Glama](https://glama.ai/mcp/servers/Klika-Wong/handoff-ledger-mcp/badges/score.svg)](https://glama.ai/mcp/servers/Klika-Wong/handoff-ledger-mcp)
 
-**Contributors wanted** · [Test a two-client handoff](#help-test-the-new-handoff) · [Pick a first task](CONTRIBUTING.md#first-contributions) · [Report a bug](https://github.com/Klika-Wong/handoff-ledger-mcp/issues/new?template=bug_report.yml)
+**Contributors wanted** · [Test a two-client handoff](#help-test-the-new-handoff) · [Pick a first task](https://github.com/Klika-Wong/handoff-ledger-mcp/blob/main/CONTRIBUTING.md#first-contributions) · [Report a bug](https://github.com/Klika-Wong/handoff-ledger-mcp/issues/new?template=bug_report.yml)
 
 Bring a broken handoff, a concurrency test or a documentation fix. Use a scratch project and submit a sanitized issue or PR. Maintainers review changes before merging.
 
@@ -68,6 +68,10 @@ The agent can edit `ttl.py` and retry tests. Adding `test.py` needs a proposal. 
 
 **Operator direction in 0.3.0**　Set a goal, files and acceptance once with `hl direct`. Agents debug and retry independently. [Decide only on changes to scope](https://github.com/Klika-Wong/handoff-ledger-mcp/blob/main/docs/guide.en.md#operator-direction-and-autonomous-work).
 
+**Parallel workers in 0.4.0**　Give each worker in one harness its own `--instance` and bind archive calls with `--archive-task`. See [independent roles and memory reuse](https://github.com/Klika-Wong/handoff-ledger-mcp/blob/main/docs/guide.en.md#independent-roles-in-one-harness).
+
+For parallel workers that should never reuse notes, start a separate stdio server per worker with `hl --project . serve --agent codex --isolated-instance`. Notes and raw context are private to that process and removed on normal exit. Save reviewed progress with `task_handoff` before disconnecting. Tasks, handoffs and project memory remain shared. A shared server connection is a single identity. This separates tool access within cooperating clients, not OS users or processes with arbitrary file access.
+
 ## Quick start
 
 Use Git and a Python 3.10+ virtual environment with SQLite FTS5. To reproduce the walkthrough, unzip the source archive and run these commands next to `pyproject.toml`.
@@ -76,6 +80,9 @@ Use Git and a Python 3.10+ virtual environment with SQLite FTS5. To reproduce th
 python -m pip install .
 python examples/handoff_demo.py
 python examples/direction_demo.py
+python examples/resume_demo.py
+python examples/roles_demo.py
+hl doctor
 ```
 
 Look for `"changed": ["src/auth.py"]` and `PASS`. To install the tools from [PyPI](https://pypi.org/project/handoff-ledger-mcp/) without the demo, run `python -m pip install handoff-ledger-mcp` in a virtual environment.
@@ -100,7 +107,7 @@ hl config --installed --agent codex --format codex
 
 Can one coding assistant leave a finding and another catch a changed file? We welcome reports from Claude Code with direct sign-in, Codex, Gemini CLI, OpenCode and Cursor across operating systems. Local checks need no model account. Install from source and include the commit you tested.
 
-[Steps, copyable prompts and report format](docs/guide.en.md#test-a-handoff-with-two-clients) · [Report a result](https://github.com/Klika-Wong/handoff-ledger-mcp/issues/new?title=%5BClient%20test%5D%20)
+[Steps, copyable prompts and report format](https://github.com/Klika-Wong/handoff-ledger-mcp/blob/main/docs/guide.en.md#test-a-handoff-with-two-clients) · [Report a result](https://github.com/Klika-Wong/handoff-ledger-mcp/issues/new?title=%5BClient%20test%5D%20)
 
 **Earlier branch tests**　On Windows, two local MCP processes passed the self-test, Claude Code connected, and the native Codex client directly called the resume and window tools. A handoff driven by both models still needs verification. Sanitized failure reports and PRs with regression tests are welcome. Maintainers review contributions before merging.
 

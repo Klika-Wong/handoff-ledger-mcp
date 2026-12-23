@@ -287,7 +287,16 @@ def scan_pool_tree(pool_root):
     return build(root, Path())
 
 
-def import_to_project(pool_root, rel_paths, memory_flow, actor="user", *, source_scope=None):
+def _unsafe_metadata(value):
+    if isinstance(value, dict):
+        return any(re.search(r"(?i)(token|authorization|cookie|key|password|passwd|secret)$", k)
+                   or _unsafe_metadata(v) for k, v in value.items())
+    if isinstance(value, list):
+        return any(_unsafe_metadata(item) for item in value)
+    return bool(_sensitive_labels(value))
+
+
+def import_to_project(pool_root, rel_paths, memory_flow, actor="user", *, source_scope=None, as_candidate=False):
     """把选中文件/文件夹下的条目复制导入记忆流。"""
     root = _validated_pool_root(pool_root)
     if not hasattr(memory_flow, "append_event"):
@@ -325,7 +334,13 @@ def import_to_project(pool_root, rel_paths, memory_flow, actor="user", *, source
     for path, rel in selected:
         if _is_link(path):
             raise PoolImportError(f"symlink pool entry is not allowed: {rel}")
-        parsed.append(_parse_entry_file(path, Path(rel)))
+        item = _parse_entry_file(path, Path(rel))
+        if as_candidate and (_sensitive_labels(item["title"], item["body"], item["path"])
+                             or re.search(r'''(?i)["']?(?:access[_-]?token|token|authorization|cookie)["']?\s*[:=]''',
+                                          item["body"])
+                             or _unsafe_metadata(item["metadata"])):
+            raise PoolImportError("pool entry requires sanitization")
+        parsed.append(item)
 
     imported = []
     for item in parsed:
@@ -340,14 +355,14 @@ def import_to_project(pool_root, rel_paths, memory_flow, actor="user", *, source
             },
             "source_format": Path(item["path"]).suffix.lower(),
         }
-        if item["metadata"]:
+        if item["metadata"] and not as_candidate:
             payload["pool_metadata"] = item["metadata"]
         event = memory_flow.append_event(
             actor=actor,
-            event_type="import",
+            event_type="propose" if as_candidate else "import",
             kind=item["kind"],
             payload=payload,
-            fact_time=str(item["metadata"].get("fact_time") or "unknown"),
+            fact_time="unknown" if as_candidate else str(item["metadata"].get("fact_time") or "unknown"),
         )
         imported.append({
             "entry_id": event["entry_id"],
@@ -387,7 +402,7 @@ def _sensitive_labels(*texts):
     return labels
 
 
-def export_to_pool(entry, pool_root, folder):
+def export_to_pool(entry, pool_root, folder, *, exclusive=False):
     """对条目做严格脱敏检查后写入共享池分级文件夹。"""
     if not isinstance(entry, dict):
         raise PoolImportError("entry must be a dict")
@@ -453,7 +468,10 @@ def export_to_pool(entry, pool_root, folder):
     temporary = target.with_name(f".{filename}.{uuid.uuid4().hex}.tmp")
     try:
         temporary.write_bytes(raw)
-        os.replace(temporary, target)
+        if exclusive:
+            os.link(temporary, target)
+        else:
+            os.replace(temporary, target)
     except OSError as exc:
         raise PoolImportError("cannot write pool export") from exc
     finally:

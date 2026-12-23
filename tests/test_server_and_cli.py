@@ -226,10 +226,10 @@ class TestServerAndCLI(unittest.TestCase):
                 "task_submit",
                 "task_handoff",
                 "task_resume",
-                "context_window",
-                "context_share",
                 "context_plan",
                 "context_read",
+                "context_window",
+                "context_share",
                 "context_capture",
                 "context_compress",
                 "context_search",
@@ -250,6 +250,9 @@ class TestServerAndCLI(unittest.TestCase):
                 and t.annotations.model_dump(by_alias=True)["destructiveHint"] is False
             }
             self.assertEqual(readonly, {"handoff_status", "task_get", "context_plan"})
+            anonymous = build_server(ex, home=home)
+            public = {t.name for t in asyncio.run(anonymous.list_tools())}
+            self.assertEqual(public, expected - {"private_note", "private_recall", "context_share"})
 
             # Actually invoke MCP tools through the live MCP server
             status_res = asyncio.run(server.call_tool("handoff_status", {}))

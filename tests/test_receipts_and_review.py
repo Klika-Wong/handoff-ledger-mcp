@@ -64,6 +64,24 @@ class TestReceiptsAndReview(unittest.TestCase):
             self.ex.task_handoff("auto", "Too many", 1, files=paths)
         self.assertEqual(self.ex.task_handoff("auto")["revision"], 1)
 
+    def test_root_ignore_receipt_is_hash_only(self):
+        from handoff_ledger_mcp.evidence import build_manifest, EvidenceError
+
+        self.write(".gitignore", "example-output/\n")
+        saved = self.ex.task_handoff("rules", "check ignore rules", files=[".gitignore"])
+        self.assertTrue(saved["receipt"]["verified"])
+        self.assertNotIn("example-output", str(saved))
+        with self.assertRaises(EvidenceError):
+            build_manifest(self.root, [".gitignore"])
+        self.write(".gitignore", "changed/\n")
+        self.assertEqual(self.ex.task_handoff("rules")["receipt"]["changed"], [".gitignore"])
+        self.write(".gitignore", "\0")
+        self.write(".env")
+        self.write(".other")
+        partial = self.ex.task_handoff("skip", "skip", files=[".gitignore", ".env", ".other"])
+        self.assertEqual(partial["receipt"]["skipped_reasons"],
+                         {"binary": 1, "sensitive": 1, "unsupported_type": 1})
+
     def test_skips_do_not_consume_slots_and_are_classified(self):
         for name in [".env", "session.py", "bad.xyz", "large.py", "binary.py", "app.vue"]:
             self.write(name)

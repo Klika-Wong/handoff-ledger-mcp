@@ -4,7 +4,9 @@ from __future__ import annotations
 from functools import wraps
 from pathlib import Path
 
-from .agent_memory import client_store, pool_directories
+from pydantic import StrictInt
+
+from .agent_memory import binding, client_store, pool_directories
 from .brief import read_brief
 from .context_archive import ContextArchive
 from .context_budget import memory_budget
@@ -12,7 +14,7 @@ from .context_routes import ContextRouteError
 from .evidence import EvidenceError
 from .exchange import ConnectorError, Exchange
 from .memory_flow import MemoryFlow, MemoryFlowError, _unlinked
-from .memory_import import pinned_context
+from .recall import active_rows, proposal_hints, recall
 from .pool_import import PoolImportError, scan_pool_tree
 from .resume import resume
 
@@ -30,7 +32,10 @@ SERVER_INSTRUCTIONS = (
     "Opt-in Strict Mode: for high-risk tasks, either propose a scoped task via task_propose (the human confirms "
     "with `hl approve`) or claim an already-queued task via task_claim, stay within its allowlisted files, use "
     "context_plan then context_window for short passages or context_read for full hash-pinned docs, and submit with task_submit (verified by human via `hl review`). "
-    "Propose long-lived project decisions via memory_propose; use private_note/private_recall for scratch notes."
+    "Propose long-lived project decisions via memory_propose; use private_note/private_recall for scratch notes. "
+    "Check handoff_status for identity and archive_policy. Always pass task_id to archive tools "
+    "unless bound. Read decisions and decisions_omitted before acting. Use memory_search for "
+    "full records. Memory suggestions and conflicts never override operator direction."
 )
 
 _DOMAIN_ERRORS = (
@@ -72,8 +77,15 @@ def build_server(
     *,
     client: str | None = None,
     home: str | Path | None = None,
+    instance: str | None = None,
+    archive_task: str | None = None,
+    private_home: str | Path | None = None,
 ):
     """Build and configure the MCP server instance without starting the stdio loop."""
+    agent = client
+    client = binding(agent, instance, archive_task)
+    if private_home is not None and not instance:
+        raise ValueError("isolated storage requires a bound agent instance")
     server_cls = _load_mcp_server_class()
     tool_error_cls = _load_tool_error_class()
     server = server_cls(
@@ -103,14 +115,31 @@ def build_server(
         return MemoryFlow(str(exchange.project), memory_dir=memory_dir)
 
     def _archive() -> ContextArchive:
+        if private_home is not None:
+            return ContextArchive(private)
         return ContextArchive(str(exchange.project), memory_dir=memory_dir)
+
+    def _task(requested):
+        if archive_task is not None:
+            if requested is not None and requested != archive_task:
+                raise ValueError("archive task does not match server binding")
+            return archive_task
+        if instance and not requested:
+            raise ValueError("instance archive calls require task_id or --archive-task")
+        return requested
 
     @register_tool
     def handoff_status() -> dict:
         """Get the bound project path, active handoff threads, formal tasks, and protocol boundaries."""
         return dict(
             project=str(exchange.project),
-            agent=client,
+            agent=agent,
+            identity=client,
+            instance=instance,
+            private_scope="connection" if private_home is not None else "persistent",
+            context_scope="connection" if private_home is not None else "project",
+            archive_task=archive_task,
+            archive_policy="bound" if archive_task else "task_required" if instance else "legacy_project",
             handoffs=exchange.list_handoffs(),
             tasks=exchange.list_tasks(),
             directions=exchange.direction_topics(),
@@ -132,11 +161,14 @@ def build_server(
         result = dict(
             read_brief(str(exchange.project)),
             memory_body_budget=budget,
-            pinned_memory=pinned_context(_memory(), budget),
+            **recall(_memory(), budget, question),
             active_handoffs=exchange.list_handoffs(limit=10),
         )
-        exchange.record_memory_read(client, "project_brief")
+        exchange.record_memory_read(client, "project_brief", _hits(result))
         return result
+
+    def _hits(result):
+        return sum(len(result[key]) for key in ("pinned_memory", "decisions", "related_memory"))
 
     @register_tool
     def task_propose(
@@ -172,6 +204,8 @@ def build_server(
         Changed baselines require a fresh task. Keep the returned claim private
         and pass it only to task_submit.
         """
+        if instance and worker and worker != client:
+            raise ValueError("worker must match bound instance")
         return exchange.claim(task_id, worker or client or "worker")
 
     @register_tool
@@ -236,12 +270,19 @@ def build_server(
 
     @register_tool
     def task_resume(task_id: str = "default", remaining_chars: int | None = None) -> dict:
-        """Resume a topic or formal task. Recheck file receipts, see review state and next action. Never executes work."""
+        """Read progress, direction, evidence freshness and formal review state.
+
+        Respect direction.scope, leaving proposed changes pending for the operator.
+        Use task_handoff for the full note and check reports. remaining_chars limits
+        optional memory bodies only. Never executes work or approves changes.
+        """
         result = resume(exchange, task_id)
-        budget = memory_budget(result, result.get("summary", ""), remaining_chars=remaining_chars)
-        result.update(memory_body_budget=budget, pinned_memory=pinned_context(_memory(), budget))
-        if result["pinned_memory"]:
-            exchange.record_memory_read(client, "task_resume")
+        scope = result.get("direction", {}).get("scope", result)
+        budget = memory_budget(scope, result.get("summary", ""), remaining_chars=remaining_chars)
+        question = " ".join([scope.get("goal", ""), *scope.get("files", []),
+                             *scope.get("acceptance", []), result.get("summary", "")])
+        result.update(memory_body_budget=budget, **recall(_memory(), budget, question))
+        exchange.record_memory_read(client, "task_resume", _hits(result))
         return result
 
     @register_tool
@@ -281,15 +322,33 @@ def build_server(
         return exchange.context_read(task_id, source, source_sha256, brief_sha256)
 
     @register_tool
-    def memory_search(query: str = "", stage: str = "active", limit: int = 20) -> dict:
+    def memory_search(query: str = "", stage: str = "active", limit: int = 20,
+                      entry_id: str | None = None, decisions_only: bool = False, offset: int = 0) -> dict:
         """Search project memory. The default active stage contains confirmed entries.
 
         An empty query browses entries. An empty stage searches all stages,
         including unconfirmed candidates. Check the stage before relying on a result.
+        Supply entry_id instead of query for an exact record, including clipped decisions.
+        Use decisions_only=true and offset to page through active decisions and agreements.
         The server records the read. Use private_recall for client notes.
         """
-        result = _memory().query(stage=stage or None, q=query, limit=limit)
-        exchange.record_memory_read(client, "memory_search")
+        if decisions_only:
+            if query or entry_id is not None or stage != "active" or offset < 0 or not 1 <= limit <= 50:
+                raise ValueError("decision pages require active stage, offset >= 0 and limit 1..50 only")
+            rows = [r for r in active_rows(_memory()) if r["kind"] in ("decision", "agreement")]
+            result = dict(entries=rows[offset:offset + limit], total=len(rows), stage=stage,
+                          next_offset=offset + limit if offset + limit < len(rows) else None)
+        elif offset:
+            raise ValueError("offset requires decisions_only")
+        elif entry_id is not None:
+            if not entry_id.strip() or query:
+                raise ValueError("supply one entry_id without query")
+            _, rows = _memory().indexed_entries()
+            matches = [r for r in rows if r["id"] == entry_id and (not stage or r["stage"] == stage)]
+            result = dict(entries=matches, total=len(matches), stage=stage)
+        else:
+            result = _memory().query(stage=stage or None, q=query, limit=limit)
+        exchange.record_memory_read(client, "memory_search", len(result["entries"]))
         return result
 
     @register_tool
@@ -305,24 +364,31 @@ def build_server(
         Use kind fact, decision, agreement, lesson, risk or preference. Other clients
         can see proposals before approval. Use private_note for client-specific work.
         """
-        return _memory().append_event(
+        memory = _memory()
+        hints = proposal_hints(memory, title, body, kind)
+        event = memory.append_event(
             actor=client or actor or "worker",
             event_type="propose",
             kind=kind,
             payload={"title": title, "body": body},
             fact_time=fact_time,
         )
+        return dict(event, **hints)
 
     @register_tool
-    def memory_feed(reader_id: str, advance: bool = True) -> dict:
+    def memory_feed(reader_id: str, advance: bool = True, ack_seq: StrictInt | None = None) -> dict:
         """Read project memory events since this reader's last cursor.
 
         Reuse a stable reader_id within the bound client. Results include proposals,
         not just confirmed decisions. The default advances the cursor. Set advance
-        to false to preview without moving it. Check advanced and next_cursor.
+        to false to preview, then pass advance=false and ack_seq=next_cursor after
+        processing. This acknowledges only the prior batch and previews newer events.
         """
+        prefix, separator, _ = reader_id.partition("/")
+        if not reader_id.strip() or (not client and separator and ":" in prefix):
+            raise ValueError("invalid reader identifier")
         scoped_reader = f"{client}/{reader_id}" if client else reader_id
-        return _memory().feed(reader_id=scoped_reader, advance=advance)
+        return _memory().feed(reader_id=scoped_reader, advance=advance, ack_seq=ack_seq)
 
     @register_tool
     def context_capture(
@@ -335,7 +401,7 @@ def build_server(
         Pass task_id or session_id to scope retrieval. Returns a new tier-0 ID.
         To retrieve existing text, use context_search instead. Avoid sensitive content.
         """
-        return _archive().capture(content, task_id, session_id)
+        return _archive().capture(content, _task(task_id), session_id)
 
     @register_tool
     def context_compress(
@@ -350,7 +416,7 @@ def build_server(
         your own summary (1–32768 characters). Optional scope must match.
         Returns the new block ID and source links. Tier 3 cannot be compressed.
         """
-        return _archive().compress(source_ids, summary, task_id, session_id)
+        return _archive().compress(source_ids, summary, _task(task_id), session_id)
 
     @register_tool
     def context_search(
@@ -365,7 +431,7 @@ def build_server(
         results to 1–50 (default 20). Optional task_id and session_id narrow
         the scope. Pass a matching block ID to context_expand for its sources.
         """
-        return _archive().search(query, limit, task_id, session_id)
+        return _archive().search(query, limit, _task(task_id), session_id)
 
     @register_tool
     def context_expand(
@@ -380,7 +446,7 @@ def build_server(
         to follow the source tree (100 blocks total). Scope filters must match.
         Use context_read for a file selected by context_plan.
         """
-        return _archive().expand(block_id, recursive, task_id, session_id)
+        return _archive().expand(block_id, recursive, _task(task_id), session_id)
 
     @register_tool
     def context_status(
@@ -392,7 +458,7 @@ def build_server(
         Omit filters to inspect this project or narrow by task_id and session_id.
         Counts include summaries and originals. Use context_search to find text.
         """
-        return _archive().status(task_id, session_id)
+        return _archive().status(_task(task_id), session_id)
 
     @register_tool
     def shared_catalog(scope: str = "public") -> dict:
@@ -412,7 +478,8 @@ def build_server(
         }
 
     if client:
-        private = client_store(exchange.project, client, home=home)
+        private = client_store(exchange.project, agent, home=private_home if private_home is not None else home,
+                               instance=instance)
 
         @register_tool
         def private_note(title: str, body: str, kind: str = "fact") -> dict:
@@ -437,7 +504,11 @@ def serve(
     *,
     client: str | None = None,
     home: str | Path | None = None,
+    instance: str | None = None,
+    archive_task: str | None = None,
+    private_home: str | Path | None = None,
 ) -> None:
     """Start the MCP stdio server."""
-    server = build_server(exchange, client=client, home=home)
+    server = build_server(exchange, client=client, home=home, instance=instance,
+                          archive_task=archive_task, private_home=private_home)
     server.run(transport="stdio")

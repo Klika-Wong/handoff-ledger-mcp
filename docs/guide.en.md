@@ -2,6 +2,26 @@
 
 # Client setup and review guide
 
+## Independent roles in one harness
+
+With 0.4.0 installed, generate a separate config for each worker from the same working tree.
+
+For temporary workers, run `hl --project . serve --agent codex --isolated-instance` in a separate process per worker. Private notes and context are removed on normal exit. A shared connection has one identity. Save progress to a shared handoff before disconnecting. Use a named instance instead when private notes must survive restarts. Host permissions still control direct file access.
+
+```console
+hl --project . config --installed --format codex --agent codex --instance author --archive-task login
+hl --project . config --installed --format codex --agent codex --instance reviewer --archive-task login
+```
+
+Give each worker only its own stdio connection. Check the same project and different identities in `handoff_status`. A shared connection cannot distinguish subagents. An instance is a stable local partition, not authenticated identity. Reusing the same project, home, agent and instance restores the same notes. Omitting the instance keeps the original partition. Worktrees use separate ledgers by default.
+
+- Keep drafts in `private_note`. Share progress via `task_handoff` and verify it with `task_resume`. Both roles can preview `memory_feed(reader_id="inbox", advance=false)`. After processing, repeat with advance=false and ack_seq set to the previous next_cursor. Later arrivals stay pending. Deduplicate retries by event_id. The legacy default advances on read. Two consumers using the same identity and reader share a cursor.
+- An archive binding supplies the task for capture, compress, search, expand and status. Other task IDs fail. Instances without a binding require task_id on those calls. Legacy unbound clients retain project-wide queries. Session IDs further filter results. Tasks and project memory remain shared. Filesystem permissions are a separate boundary.
+- Operator direction takes precedence. Brief and resume include up to five active decisions or agreements, five pins and three keyword matches, in that budget order. Each body is capped at 400 characters. With zero body budget, decision identifiers and titles remain. A see_pin reference avoids duplicating text. Use `memory_search(entry_id=...)` for the full record. If decisions_omitted is positive, use `memory_search(decisions_only=true, limit=5, offset=0)` and follow next_offset.
+- Duplicate suggestions and same-title differences are advisory. They never approve, replace or erase entries. Use `hl memory report` to inspect counts and aggregate reads. Nonempty results do not establish adoption by a model.
+- After checking for sensitive content, an operator can run `hl memory export ENTRY_ID --pool public` and use the returned path in another project with `hl memory reuse entries/ENTRY_ID.json --pool public`. Exports refuse to overwrite. The public pool lives in the same local home. Local pools belong to a project and parent pools are keyed by project name. Reuse creates candidates. Review with `hl memory list --stage candidate` and confirm selected entries using `hl memory approve ENTRY_ID`. Proposals may be visible in the event feed before confirmation.
+- Run `python examples/roles_demo.py` to test four concurrent workers with disposable data and no model account.
+
 ## Try it without an AI account
 
 You need Git and a Python 3.10+ virtual environment with SQLite FTS5. Unzip the [source archive](https://github.com/Klika-Wong/handoff-ledger-mcp/archive/refs/heads/main.zip) and run these commands in the directory containing `pyproject.toml`.
@@ -117,6 +137,8 @@ Expected and observed result, minimum reproduction steps, sanitized error
 Omit credentials, raw logs, config files, personal paths and real project content. To propose a fix, fork the project and submit a PR with a regression test and the result after your change. Maintainers review changes before merging.
 
 ## How the new tools handle context
+
+Start with `direction.scope` and `recommended_action` from `task_resume`. A pending proposal leaves the current scope intact. Save using both `revision` and `direction.revision` when directed. Recheck earlier results after a direction change even if the files match. Use `task_handoff` to read the full check reports. If `warnings` includes `context_unavailable`, inspect the source routes before relying on missing evidence.
 
 - For quick topics, follow the operator’s `direction.scope`. A proposal in `direction.pending` awaits a decision. Agent-reported `progress` cannot expand scope. Check `check_freshness` and `recheck_reasons` before relying on previous results.
 - Only `handoff_status`, `task_get` and `context_plan` carry read-only hints. Resume and document reads may append audit records. Server startup may initialize the ledger. Enforce permissions in the host.

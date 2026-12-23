@@ -393,13 +393,25 @@ class Exchange:
             for r in rows
         ]
 
-    def record_memory_read(self, client: str | None, tool: str) -> None:
-        if client:
-            with self.connect() as db:
+    def record_memory_read(self, client: str | None, tool: str, hits: int = 0) -> None:
+        with self.connect() as db:
+            if client:
                 db.execute(
                     "INSERT OR REPLACE INTO memory_reads VALUES(?,?,?)",
                     (client, tool, datetime.now(timezone.utc).isoformat()),
                 )
+            db.execute("""CREATE TABLE IF NOT EXISTS memory_usage (
+                tool TEXT PRIMARY KEY, calls INTEGER NOT NULL, hits INTEGER NOT NULL)""")
+            db.execute("""INSERT INTO memory_usage VALUES (?,1,?)
+                ON CONFLICT(tool) DO UPDATE SET calls=calls+1,hits=hits+excluded.hits""",
+                       (tool, int(hits > 0)))
+
+    def read_stats(self):
+        with self.connect() as db:
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='memory_usage'").fetchone():
+                return {}
+            return {r["tool"]: dict(calls=r["calls"], nonempty=r["hits"])
+                    for r in db.execute("SELECT * FROM memory_usage")}
 
     def memory_reads(self) -> dict[str, dict[str, str]]:
         with self.connect() as db:
@@ -691,7 +703,7 @@ class Exchange:
         return dict(plan, evidence=notes, **self.context_history(task_id))
 
     def context_share(self, task_id: str, read_id: str, finding: str, *, reader: str) -> dict:
-        if _HANDOFF_SECRET_PATTERN.search(finding):
+        if not isinstance(finding, str) or _HANDOFF_SECRET_PATTERN.search(finding):
             raise ConnectorError("remove suspected credentials from the finding")
         return task_evidence.publish(self, task_id, read_id, finding, reader)
 

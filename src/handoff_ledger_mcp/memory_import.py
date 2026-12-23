@@ -256,6 +256,10 @@ def pinned_context(memory, body_budget=PINNED_BODY_CHARS):
     if not body_budget or not any(memory.events_dir.glob("*.jsonl")):
         return []
     _, entries = memory.indexed_entries(pinned=True)
+    return clip_entries(entries, body_budget)
+
+
+def clip_entries(entries, body_budget, limit=5):
     # Deduplicate full sources before clipping. Task rules, acceptance, explicit inputs and
     # handoffs are separate blocks and never compete for this optional summary budget.
     result = []
@@ -263,9 +267,13 @@ def pinned_context(memory, body_budget=PINNED_BODY_CHARS):
     remaining = body_budget
     for entry in entries:
         title, body = entry["title"], entry["body"]
-        key = (title, body)
+        key = (" ".join(title.casefold().split()), body, entry.get("kind"))
         if key in seen:
-            seen[key].setdefault("also_ids", []).append(entry["id"])
+            aliases = seen[key].setdefault("also_ids", [])
+            if len(aliases) < 5:
+                aliases.append(entry["id"])
+            continue
+        if len(result) >= limit:
             continue
         item = dict(id=entry["id"], title=title[:100], body=body)
         seen[key] = item

@@ -38,7 +38,7 @@ def capture(root: Path, storage: tuple[str, ...], files: list[str] | None) -> di
             counts["limit"] = len(paths) - index
             break
         try:
-            one = build_manifest(root, [path])
+            one = build_manifest(root, [path], receipt=True)
         except EvidenceError as exc:
             counts[exc.reason] += 1
             if exc.reason == "sensitive" and len(skipped) < LIMIT:
@@ -77,7 +77,7 @@ def report(root: Path, stored: dict, *, recheck: bool) -> dict:
     coverage = stored.get("coverage", "unknown" if recorded else "empty")
     changed, missing = [], []
     if recheck and manifest:
-        check = verify_manifest(root, manifest)
+        check = verify_manifest(root, manifest, receipt=True)
         for issue in check["problems"]:
             target = missing if issue["reason"].startswith(
                 ("file does not exist", "not a regular file")

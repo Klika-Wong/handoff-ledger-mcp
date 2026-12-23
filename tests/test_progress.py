@@ -93,6 +93,10 @@ class ProgressTests(unittest.TestCase):
         self.assertEqual(self.notes()[0]["author"], "writer")
         self.assertNotIn("text", self.notes()[0])
         self.assertEqual(self.notes(), resume(self.ex, self.tid)["evidence"])
+        for invalid in (None, "   "):
+            with self.assertRaises(ValueError):
+                self.share(read, invalid)
+        self.assertEqual(self.notes()[0]["finding"], "Check ttl")
         with self.assertRaises(ValueError):
             self.share(read, "", "another")
         self.assertFalse(self.share(read, "")["shared"])
@@ -142,6 +146,71 @@ class ProgressTests(unittest.TestCase):
         self.assertIn("handoff_files_changed", resume(self.ex, "quick")["warnings"])
         self.work.unlink()
         self.assertEqual(resume(self.ex, "quick")["receipt"]["missing"], ["demo.py"])
+
+    def test_direction_survives_resume_and_invalidation(self):
+        self.ex.set_direction("quick", "Inspect TTL", ["demo.py"], ["No API change"])
+        start = resume(self.ex, "quick")
+        self.assertEqual(start["revision"], 0)
+        self.assertEqual(start["direction"]["revision"], 1)
+        change = dict(field="files", proposed=["demo.py", "test.py"],
+                      reason="Add a regression", risk="Extra file")
+        self.ex.task_handoff("quick", "Ready", files=["demo.py"], direction_revision=1,
+                             proposal=change, checks=[dict(command="sample", exit_code=0)])
+        pending = resume(self.ex, "quick")
+        self.assertEqual(pending["recommended_action"], "continue")
+        self.assertEqual(pending["direction"]["scope"]["files"], ["demo.py"])
+        self.assertEqual(pending["direction"]["pending"]["proposed"], change["proposed"])
+        self.ex.decide_direction("quick", 2, "accepted", "Cover regression")
+        updated = resume(Exchange(self.root), "quick")
+        self.assertEqual(updated["direction"]["revision"], 3)
+        self.assertEqual(updated["recommended_action"], "recheck")
+        self.assertEqual(updated["check_freshness"], "needs_recheck")
+        self.assertIn("direction_changed", updated["recheck_reasons"])
+        self.assertEqual(updated["check_counts"], {"passed": 1, "failed": 0, "not_run": 0})
+        self.assertEqual(len(self.ex.handoff_history("quick")), 1)
+
+    def test_resume_preserves_questions_and_failed_check_advice(self):
+        self.ex.task_handoff("quick", "retry", files=["demo.py"],
+                             checks=[dict(command="do not copy me", exit_code=1)])
+        failed = resume(self.ex, "quick")
+        self.assertEqual(failed["recommended_action"], "recheck")
+        self.assertNotIn("do not copy me", json.dumps(failed))
+        self.assertEqual(failed["check_counts"]["failed"], 1)
+        self.ex.task_handoff("quick", "wait", 1, files=["demo.py"],
+                             progress={"question": "Change the goal?", "next": "wait"})
+        answer = resume(self.ex, "quick")
+        self.assertEqual(answer["recommended_action"], "ask_human")
+        self.assertEqual(answer["question"], "Change the goal?")
+        self.assertIn("operator", answer["next_action"])
+
+    def test_strict_resume_rejects_conflicting_reads(self):
+        stale = self.ex.task_handoff(self.tid)
+        self.ex.claim(self.tid, "writer")
+        with patch.object(self.ex, "task_handoff", return_value=stale):
+            with self.assertRaisesRegex(ValueError, "task changed"):
+                resume(self.ex, self.tid)
+
+    def test_strict_question_takes_priority_over_claim(self):
+        self.ex.task_handoff(self.tid, "Wait", files=["demo.py"],
+                             progress={"question": "Keep the current API?"})
+        for state in ("queued", "running"):
+            answer = resume(self.ex, self.tid)
+            self.assertEqual(answer["state"], state)
+            self.assertEqual(answer["recommended_action"], "ask_human")
+            self.assertIn("operator", answer["next_action"])
+            if state == "queued":
+                self.ex.claim(self.tid, "writer")
+
+    def test_resume_does_not_lose_strict_review_when_context_unavailable(self):
+        claim = self.ex.claim(self.tid, "writer")["claim"]
+        self.ex.submit(self.tid, claim, "review this")
+        with patch.object(self.ex, "context_plan", side_effect=ContextRouteError("bad route")):
+            result = resume(self.ex, self.tid)
+        self.assertEqual(result["state"], "review")
+        self.assertEqual(result["recommended_action"], "ask_human")
+        self.assertIn("context_unavailable", result["warnings"])
+        self.assertEqual(result["evidence"], [])
+        self.assertNotIn(claim, json.dumps(result))
 
     def test_resume_review_is_distinct_from_approval(self):
         claim = self.ex.claim(self.tid, "writer")["claim"]

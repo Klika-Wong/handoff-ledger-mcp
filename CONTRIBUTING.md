@@ -1,5 +1,7 @@
 # Contributing to Handoff Ledger MCP
 
+For memory changes, run `python examples/roles_demo.py` in the installed test environment. Check separate worker connections, restart behavior, late events and legacy clients. Share only synthetic examples. Never attach a real ledger, private notes or pool contents.
+
 [中文说明](#参与贡献) · [Open an issue](https://github.com/Klika-Wong/handoff-ledger-mcp/issues)
 
 Help two coding assistants resume work in one Git working tree. A useful handoff tells the next person what changed, what evidence to inspect and which decisions are still pending.
@@ -31,11 +33,14 @@ python -X utf8 examples/handoff_demo.py
 python -X utf8 examples/direction_demo.py
 hl doctor
 python -X utf8 examples/resume_demo.py
+python -X utf8 examples/context_benchmark.py
 ```
 
 Keep each PR focused. Include the original problem, before and after behavior, tests run, remaining gaps and any permission or migration impact. Remove private paths, credentials, project data and claim values from examples. Keep local ledgers out of commits.
 
 ## 参与贡献
+
+上下文对照脚本使用临时副本和已知关键词，核对相同答案后比较完整读取与分段读取的 JSON 字符数。可在独立环境安装 `tiktoken`，再用 `--tokens` 按 `o200k_base` 计数。首次运行可能下载公开词表。结果仅覆盖返回内容，不代表完整对话或实际账单。
 
 我们在找愿意长期协作的开发者，也欢迎第一次参与开源的朋友。可以从一个小例子开始。先跑 `examples/direction_demo.py`，再用自己熟悉的两个客户端接力。检查待决提案能否跨会话保留、第二个助手是否重复请求已经给过的决定。复现问题可以先发 Issue，附上最小步骤。涉及协议或权限的改动，请在动手前先讨论设计。
 

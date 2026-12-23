@@ -8,6 +8,7 @@ build/
 *.egg-info/
 .pytest_cache/
 .handoff-ledger/
+.handoff-ledger-pool/
 .workbench-connector/
 .workbench-memory/
 .DS_Store
