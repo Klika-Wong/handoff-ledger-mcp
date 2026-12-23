@@ -289,6 +289,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub = parser.add_subparsers(dest="command", required=True)
 
+    sub.add_parser("doctor", help="Check local prerequisites and test two MCP processes in a disposable Git project")
     p_serve = sub.add_parser("serve", help="Run the stdio MCP server for an AI coding client")
     p_serve.add_argument(
         "--agent",
@@ -441,6 +442,13 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
+        if args.command == "doctor":
+            from .doctor import diagnose
+
+            report = diagnose(args.project, args.exchange_dir, args.memory_dir)
+            print(json.dumps(report, ensure_ascii=False, indent=2))
+            return 0 if report["ok"] else 1
+
         if args.command == "config":
             pinned_project = (
                 Path(args.project).expanduser().resolve()

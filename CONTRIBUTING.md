@@ -29,6 +29,8 @@ python -m pip install -e .
 python -X utf8 -m unittest discover -s tests
 python -X utf8 examples/handoff_demo.py
 python -X utf8 examples/direction_demo.py
+hl doctor
+python -X utf8 examples/resume_demo.py
 ```
 
 Keep each PR focused. Include the original problem, before and after behavior, tests run, remaining gaps and any permission or migration impact. Remove private paths, credentials, project data and claim values from examples. Keep local ledgers out of commits.

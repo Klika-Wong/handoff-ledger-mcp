@@ -225,6 +225,9 @@ class TestServerAndCLI(unittest.TestCase):
                 "task_claim",
                 "task_submit",
                 "task_handoff",
+                "task_resume",
+                "context_window",
+                "context_share",
                 "context_plan",
                 "context_read",
                 "context_capture",
@@ -241,6 +244,12 @@ class TestServerAndCLI(unittest.TestCase):
             }
             # New MCP tools need explicit review of their authority before exposure.
             self.assertEqual(expected, tool_names)
+            readonly = {
+                t.name for t in tools if t.annotations
+                and t.annotations.model_dump(by_alias=True)["readOnlyHint"] is True
+                and t.annotations.model_dump(by_alias=True)["destructiveHint"] is False
+            }
+            self.assertEqual(readonly, {"handoff_status", "task_get", "context_plan"})
 
             # Actually invoke MCP tools through the live MCP server
             status_res = asyncio.run(server.call_tool("handoff_status", {}))

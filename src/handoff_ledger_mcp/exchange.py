@@ -14,7 +14,7 @@ import re
 import sqlite3
 import uuid
 
-from . import checkpoints, directions, git_state, receipts
+from . import checkpoints, directions, git_state, receipts, task_evidence
 from .brief import read_brief
 from .context_routes import load_source, plan_context
 from .evidence import EvidenceError, build_manifest, verify_manifest
@@ -685,9 +685,15 @@ class Exchange:
         return item, item["body"]["title"] + "\n" + item["body"]["goal"]
 
     def context_plan(self, task_id: str) -> dict:
-        _, task_text = self._context_task(task_id)
+        item, task_text = self._context_task(task_id)
         plan = plan_context(str(self.project), task_text)
-        return dict(plan, **self.context_history(task_id))
+        notes = task_evidence.current_findings(self, item, plan)
+        return dict(plan, evidence=notes, **self.context_history(task_id))
+
+    def context_share(self, task_id: str, read_id: str, finding: str, *, reader: str) -> dict:
+        if _HANDOFF_SECRET_PATTERN.search(finding):
+            raise ConnectorError("remove suspected credentials from the finding")
+        return task_evidence.publish(self, task_id, read_id, finding, reader)
 
     def context_history(self, task_id: str) -> dict:
         """Read bounded audit metadata, including after a task has ended; never read sources."""
@@ -712,6 +718,9 @@ class Exchange:
         source: str,
         source_sha256: str,
         brief_sha256: str,
+        *,
+        window_options: dict | None = None,
+        reader: str | None = None,
     ) -> dict:
         item, task_text = self._context_task(task_id)
         result = load_source(
@@ -723,6 +732,11 @@ class Exchange:
         )
         if read_brief(str(self.project))["sha256"] != brief_sha256:
             raise ConnectorError("project brief changed during context read")
+        if window_options is not None:
+            data = result.pop("text").replace("\r\n", "\n").replace("\r", "\n")
+            result.update(task_evidence.window(data, **window_options))
+            result["source_bytes"] = result["bytes"]
+            result["bytes"] = len(result["text"].encode("utf-8"))
         read_id = uuid.uuid4().hex
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
@@ -747,6 +761,8 @@ class Exchange:
                     datetime.now(timezone.utc).isoformat(),
                 ),
             )
+            if reader and window_options is not None and result["text"]:
+                task_evidence.remember_window(db, item, read_id, reader, result)
         return dict(result, task_id=task_id, read_id=read_id)
 
     def recover(

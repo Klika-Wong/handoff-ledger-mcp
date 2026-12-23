@@ -17,7 +17,11 @@ Handoff Ledger is a local MCP server. Agents in **the same Git working tree** sh
 [![PyPI downloads](https://img.shields.io/pypi/dm/handoff-ledger-mcp)](https://pypistats.org/packages/handoff-ledger-mcp)
 [![Glama](https://glama.ai/mcp/servers/Klika-Wong/handoff-ledger-mcp/badges/score.svg)](https://glama.ai/mcp/servers/Klika-Wong/handoff-ledger-mcp)
 
-[Download ZIP](https://github.com/Klika-Wong/handoff-ledger-mcp/archive/refs/heads/main.zip) · [Quick start](#quick-start) · [Client setup](https://github.com/Klika-Wong/handoff-ledger-mcp/blob/main/docs/guide.en.md) · [Tested clients](#tested-clients)
+**Contributors wanted** · [Test a two-client handoff](#help-test-the-new-handoff) · [Pick a first task](CONTRIBUTING.md#first-contributions) · [Report a bug](https://github.com/Klika-Wong/handoff-ledger-mcp/issues/new?template=bug_report.yml)
+
+Bring a broken handoff, a concurrency test or a documentation fix. Use a scratch project and submit a sanitized issue or PR. Maintainers review changes before merging.
+
+[Download ZIP](https://github.com/Klika-Wong/handoff-ledger-mcp/archive/refs/heads/main.zip) · [Quick start](#quick-start) · [Client setup](https://github.com/Klika-Wong/handoff-ledger-mcp/blob/main/docs/guide.en.md) · [Tested clients](#clients-tested-with-011)
 
 ![Agent B sees that src/auth.py changed while the test stayed the same](https://raw.githubusercontent.com/Klika-Wong/handoff-ledger-mcp/main/docs/readme/walkthrough.gif)
 
@@ -28,8 +32,6 @@ Handoff Ledger is a local MCP server. Agents in **the same Git working tree** sh
 **People set the direction. Agents work out the details.** When you switch assistants, the project should remember why you made a decision, what remains open and which test results still apply. You should be able to pick up the work without retelling the story in another chat.
 
 Suppose an agent needs a new test file. It can explain the change and its risks, then keep investigating the code already in scope. You decide whether to expand the file list. The next agent can read your decision and see which evidence needs another look.
-
-**We’re looking for contributors.** Bring a handoff that broke between two clients, help test concurrent writes in Python and SQLite, or improve the English and Chinese guides. [Start with a small task](https://github.com/Klika-Wong/handoff-ledger-mcp/blob/main/CONTRIBUTING.md) · [Tell us about your workflow](https://github.com/Klika-Wong/handoff-ledger-mcp/issues/new?template=feature_request.yml)
 
 ## How does the next agent spot an outdated note?
 
@@ -94,7 +96,15 @@ hl config --installed --agent codex --format codex
 3. In a practice repository, create `demo.py` with `ttl = 60`. Ask the first agent to “Use `task_handoff` to write ‘TTL is 60. Check the tests next.’ under a new topic `ttl-demo`. Confirm you recorded demo.py.”
 4. Change 60 to 90 and save. Ask the second agent to “Read `task_handoff(task_id="ttl-demo")` without a summary. Tell me what changed before editing.” Expect `demo.py` under `changed`.
 
-## Tested clients
+## Help test the new handoff
+
+Can one coding assistant leave a finding and another catch a changed file? We welcome reports from Claude Code with direct sign-in, Codex, Gemini CLI, OpenCode and Cursor across operating systems. Local checks need no model account. Install from source and include the commit you tested.
+
+[Steps, copyable prompts and report format](docs/guide.en.md#test-a-handoff-with-two-clients) · [Report a result](https://github.com/Klika-Wong/handoff-ledger-mcp/issues/new?title=%5BClient%20test%5D%20)
+
+**Earlier branch tests**　On Windows, two local MCP processes passed the self-test, Claude Code connected, and the native Codex client directly called the resume and window tools. A handoff driven by both models still needs verification. Sanitized failure reports and PRs with regression tests are welcome. Maintainers review contributions before merging.
+
+## Clients tested with 0.1.1
 
 The table records earlier Windows client tests. For 0.3.0, we reran the test suite and both demos with local MCP processes. The new direction workflow still needs testing inside each client.
 

@@ -73,6 +73,58 @@ Use a clean working tree for tasks with an explicit scope. All listed files must
 
 Acceptance rechecks submitted bytes and scope, including for `--yes` and explicit verdicts. Git inspection failures or changes outside the list prevent acceptance. Unrelated pending edits count too. Inspect them separately and retry review in a clean scope. A blocked task can be requeued with `hl recover` if its original baseline still matches. Otherwise propose a fresh task.
 
+## Test a handoff with two clients
+
+We welcome reports from Claude Code with direct Anthropic sign-in, Codex, Gemini CLI, OpenCode and Cursor, especially on macOS and Linux. **A failed handoff is useful too.** Use an account you already have, or run the local checks without an account. Maintainers review the steps and evidence before adding a verified client pair.
+
+### Local checks
+
+In a fresh Python 3.10+ virtual environment, run the following commands from the branch under test. Record the commit. Install this checkout so both clients use the candidate build.
+
+```sh
+git rev-parse --short HEAD
+python -m pip install .
+hl doctor
+python examples/resume_demo.py
+```
+
+`hl doctor` reports the detected project, storage access hints, Git and SQLite FTS5. Two local MCP processes in a disposable repository check tool discovery, project binding, handoff persistence, file drift and stale writes. A failed check returns a nonzero exit code. A local pass leaves external client support unverified.
+
+### Try the handoff
+
+1. Run `python examples/client_fixture.py`. Open the same printed directory in both clients. In that directory use the same virtual environment to generate the two configs described above. Use `hl --project . config --installed` with the appropriate format and distinct `--agent` names. Reload both clients. Check the project and agent in each `handoff_status` response.
+2. Replace `<ID>` in the prompts with the printed task ID. Give A the first prompt and check its tool receipts. Keep its chosen marker out of B's prompt.
+3. Change 60 to 90 in `sample.py` only. Give B the second prompt in a fresh session.
+4. Confirm that B found A's marker, `queued` and `receipt.changed = ["sample.py"]`. Now change 60 to 90 in `policy.md` too. On a fresh `task_resume` call the old finding should disappear from `evidence`. Remove the temporary client config and fixture when done.
+
+**A**
+
+> Use only Ledger tools. Call context_plan for task <ID>. Use its file and brief hashes with context_window to find TTL. Share the TTL and a short fictional marker of your choice with context_share using the window read_id. Write task_handoff for the same ID with revision 0, summary "Check implementation" and files ["sample.py"]. Do not claim the task or edit files.
+
+**B**
+
+> Only call task_resume for task <ID>. Report the marker in the peer finding, the task state and any changed files. Identify missing fields instead of guessing.
+
+[Report a client test](https://github.com/Klika-Wong/handoff-ledger-mcp/issues/new?title=%5BClient%20test%5D%20) or comment on the matching PR. Please include the following details.
+
+```text
+Commit, OS, Python and MCP SDK versions
+Client versions and model names if used
+Last successful step (connection, tool call, model handoff, stale finding removed)
+Expected and observed result, minimum reproduction steps, sanitized error
+```
+
+Omit credentials, raw logs, config files, personal paths and real project content. To propose a fix, fork the project and submit a PR with a regression test and the result after your change. Maintainers review changes before merging.
+
+## How the new tools handle context
+
+- For quick topics, follow the operator’s `direction.scope`. A proposal in `direction.pending` awaits a decision. Agent-reported `progress` cannot expand scope. Check `check_freshness` and `recheck_reasons` before relying on previous results.
+- Only `handoff_status`, `task_get` and `context_plan` carry read-only hints. Resume and document reads may append audit records. Server startup may initialize the ledger. Enforce permissions in the host.
+- `task_resume` works on quick topics and formal tasks. It rechecks receipts, separates submission from independent review and marks previews clipped to 600 characters with a full-record tool. It never starts or retries work. Accepted files can subsequently change.
+- `context_window` reads sources routed to active formal tasks. It accepts 1–1200 characters (default 600) and a literal query up to 160 characters that fits the window. Cursors count Unicode code points after newline normalization. Line numbers start at one. The dual hash check and 32 KiB source limit of `context_read` still apply.
+- An agent bound with `--agent` may use `context_share` with its own nonempty window receipt. Send up to 240 non-sensitive characters or an empty string to retract. Each task keeps the latest 32 shareable window receipts and shows at most three live findings. Agent names are local labels, not authentication. Treat findings as untrusted observations. Verify the source before acting.
+- Pinned project entries are deduplicated by full title and body. `also_ids` preserves duplicate IDs. `task_resume` and `project_brief(question=...)` allocate 240, 600 or 1200 body characters by task complexity. Optional `remaining_chars` caps this at a quarter of the remaining space. These counts measure characters only.
+
 ## Troubleshooting and reference
 
 <details>
@@ -123,9 +175,9 @@ This is a review gate. It cannot restrict a worker's filesystem or terminal perm
 
 | Purpose | Tools |
 |---|---|
-| Inspect and hand off | `handoff_status`, `project_brief`, `task_handoff` |
+| Inspect and hand off | `handoff_status`, `project_brief`, `task_handoff`, `task_resume` |
 | Formal tasks | `task_propose`, `task_get`, `task_claim`, `task_submit` |
-| Read hash-pinned sources from PROJECT_CONTEXT.md | `context_plan`, `context_read` |
+| Read hash-pinned sources from PROJECT_CONTEXT.md | `context_plan`, `context_read`, `context_window`, `context_share` |
 | Archive original blocks and caller-written summaries at tiers 0–3 | `context_capture`, `context_compress`, `context_search`, `context_expand`, `context_status` |
 | Propose, search and follow project memory | `memory_propose`, `memory_search`, `memory_feed`, `shared_catalog` |
 | Notes partitioned by project and agent name | `private_note`, `private_recall` (requires `--agent`) |

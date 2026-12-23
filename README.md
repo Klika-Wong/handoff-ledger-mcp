@@ -17,7 +17,11 @@ Handoff Ledger 是一个本地 MCP 服务。多个助手在**同一个 Git 工�
 [![PyPI downloads](https://img.shields.io/pypi/dm/handoff-ledger-mcp)](https://pypistats.org/packages/handoff-ledger-mcp)
 [![Glama](https://glama.ai/mcp/servers/Klika-Wong/handoff-ledger-mcp/badges/score.svg)](https://glama.ai/mcp/servers/Klika-Wong/handoff-ledger-mcp)
 
-[下载源码 ZIP](https://github.com/Klika-Wong/handoff-ledger-mcp/archive/refs/heads/main.zip) · [快速开始](#快速开始) · [客户端接入手册](https://github.com/Klika-Wong/handoff-ledger-mcp/blob/main/README.zh-CN.md) · [实测范围](#客户端实测范围)
+**招募协作者** · [实测一次双客户端接力](#邀请协作验证新版交接) · [挑一个开发任务](CONTRIBUTING.md#参与贡献) · [反馈问题](https://github.com/Klika-Wong/handoff-ledger-mcp/issues/new?template=bug_report.yml)
+
+欢迎带来失败案例、并发测试或文档改进。先用虚构项目复现，再提交脱敏的 Issue 或 PR，由维护者审核后合并。
+
+[下载源码 ZIP](https://github.com/Klika-Wong/handoff-ledger-mcp/archive/refs/heads/main.zip) · [快速开始](#快速开始) · [客户端接入手册](https://github.com/Klika-Wong/handoff-ledger-mcp/blob/main/README.zh-CN.md) · [实测范围](#011-客户端实测范围)
 
 ![同一条交接中，src/auth.py 已变，测试文件未变](docs/readme/walkthrough.gif)
 
@@ -28,8 +32,6 @@ Handoff Ledger 是一个本地 MCP 服务。多个助手在**同一个 Git 工�
 **让人决定方向，让 AI 自己把细节做完。** 切换助手时，项目应该记得人为什么作出某个决定、哪些问题还没解决、上次的测试结论还能不能用。你不必在两个对话窗口之间反复转述这些信息。
 
 比如，助手想新增一个测试文件。它可以先把理由和风险写下来，继续排查已经允许修改的代码。你只需要决定是否扩大范围。换一个助手接手，它能看到同一份决定，也能查到哪些证据需要重新核实。
-
-**我们在找愿意一起开发的伙伴。** 如果你用过两个编程助手接力，欢迎带来一个交接失败的例子。也欢迎一起改进 Python 与 SQLite 的并发测试、MCP 客户端接入和中英文文档。[从一个小任务开始](CONTRIBUTING.md) · [告诉我们你的场景](https://github.com/Klika-Wong/handoff-ledger-mcp/issues/new?template=feature_request.yml)
 
 ## 一次交接，怎么发现摘要已经过时？
 
@@ -94,7 +96,15 @@ hl config --installed --agent codex --format codex
 3. 在练习仓库新建 `demo.py`，写入 `ttl = 60`。对第一个助手说「用 `task_handoff` 在新话题 `ttl-demo` 留下摘要『TTL 为 60，接着检查测试』，确认记录了 demo.py。」
 4. 把 60 改成 90 并保存。对第二个助手说「只读 `task_handoff(task_id="ttl-demo")`，告诉我哪些文件变了，先别改代码。」你应该看到 `demo.py` 出现在 `changed` 里。
 
-## 客户端实测范围
+## 邀请协作验证新版交接
+
+如果你有两个 AI 编程客户端，欢迎试一次「A 留下结论，B 发现文件已变」。我们尤其想知道 Claude Code 原生登录、Codex、Gemini CLI、OpenCode 和 Cursor 在不同系统上的结果。没有模型账号也能跑本地自检。请按下方步骤从仓库源码安装，并附上测试的提交号。
+
+[复现步骤、可复制提示词和反馈格式](README.zh-CN.md#用两种-ai-客户端验证接力) · [提交测试结果](https://github.com/Klika-Wong/handoff-ledger-mcp/issues/new?title=%5BClient%20test%5D%20)
+
+**此前的分支实测**　Windows 上双进程自检通过，Claude Code 已连接，Codex 原生客户端已直接调用接续和分段读取工具。新版的双模型自主接力仍需复核。欢迎提交脱敏失败案例或附回归测试的 PR，维护者审核后合并。
+
+## 0.1.1 客户端实测范围
 
 下表保留此前在 Windows 上的客户端实测记录。0.3.0 复跑了自动化测试和两项本地 MCP 双进程演示。新版方向设置仍欢迎大家在各客户端内实测。
 

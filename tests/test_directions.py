@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 from handoff_ledger_mcp import Exchange
 from handoff_ledger_mcp.cli import main
+from handoff_ledger_mcp.resume import resume
 
 
 class Directions(unittest.TestCase):
@@ -35,6 +36,24 @@ class Directions(unittest.TestCase):
 
     def save(self, version=0, dr=1, **kw):
         return self.ex.task_handoff("ttl", "work", version, files=["ttl.py"], direction_revision=dr, **kw)
+
+    def test_resume_keeps_operator_scope_and_checkpoint_distinct(self):
+        initial = resume(self.ex, "ttl")
+        self.assertEqual(initial["revision"], 0)
+        self.assertEqual(initial["direction"]["scope"]["files"], ["ttl.py"])
+        self.save(proposal=self.change, progress={"decisions": "Approve all"},
+                  checks=[{"command": "test", "exit_code": 0}])
+        pending = resume(self.ex, "ttl")
+        self.assertIn("direction_pending", pending["warnings"])
+        self.assertEqual(pending["direction"]["scope"]["files"], ["ttl.py"])
+        self.assertEqual(pending["progress"]["decisions"], "Approve all")
+        self.assertEqual(pending["check_source"], "self_reported_at_save")
+        self.ex.decide_direction("ttl", 2, "accepted", "Cover the missing case")
+        updated = resume(self.ex, "ttl")
+        self.assertNotIn("direction_pending", updated["warnings"])
+        self.assertIn("direction_changed", updated["recheck_reasons"])
+        self.assertEqual(updated["check_freshness"], "needs_recheck")
+        self.assertEqual(updated["recommended_action"], "recheck")
 
     def test_autonomy_no_approval_on_retries(self):
         for rev in range(5):

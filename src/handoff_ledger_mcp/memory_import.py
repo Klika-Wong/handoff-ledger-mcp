@@ -246,9 +246,39 @@ def import_selected(memory: MemoryFlow, selected: list[str]) -> dict:
     return result
 
 
-def pinned_context(memory: MemoryFlow) -> list[dict[str, str]]:
-    """Return explicitly pinned, active project memory entries for brief injection."""
-    if not any(memory.events_dir.glob("*.jsonl")):
+PINNED_BODY_CHARS = 1200
+
+
+def pinned_context(memory, body_budget=PINNED_BODY_CHARS):
+    """Only explicitly pinned, active project entries are sent automatically."""
+    if type(body_budget) is not int or not 0 <= body_budget <= PINNED_BODY_CHARS:
+        raise ValueError("body budget must be 0..1200 characters")
+    if not body_budget or not any(memory.events_dir.glob("*.jsonl")):
         return []
     _, entries = memory.indexed_entries(pinned=True)
-    return [dict(id=e["id"], title=e["title"][:100], body=e["body"][:400]) for e in entries]
+    # Deduplicate full sources before clipping. Task rules, acceptance, explicit inputs and
+    # handoffs are separate blocks and never compete for this optional summary budget.
+    result = []
+    seen = {}
+    remaining = body_budget
+    for entry in entries:
+        title, body = entry["title"], entry["body"]
+        key = (title, body)
+        if key in seen:
+            seen[key].setdefault("also_ids", []).append(entry["id"])
+            continue
+        item = dict(id=entry["id"], title=title[:100], body=body)
+        seen[key] = item
+        result.append(item)
+        if len(title) > 100:
+            item["truncated"] = True
+    # Short entries donate unused capacity. Tiny budgets can leave titles only.
+    ordered = sorted(result, key=lambda item: len(item["body"]))
+    for index, item in enumerate(ordered):
+        body = item["body"]
+        size = min(400, remaining // (len(ordered) - index))
+        item["body"] = body[:size]
+        if len(body) > size:
+            item["truncated"] = True
+        remaining -= len(item["body"])
+    return result
