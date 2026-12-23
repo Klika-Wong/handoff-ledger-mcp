@@ -126,10 +126,12 @@ def current_findings(exchange, item, plan):
 
 
 def publish(exchange, task_id, read_id, finding, reader):
-    if not reader or not isinstance(read_id, str) or len(read_id) != 32:
+    if not isinstance(reader, str) or not reader.strip() or not isinstance(read_id, str) or len(read_id) != 32:
         raise ValueError("a bound agent and its own window receipt are required")
     if not isinstance(finding, str) or len(finding) > 240 or _sensitive_labels(finding):
         raise ValueError("use at most 240 non-sensitive characters")
+    if finding and not finding.strip():
+        raise ValueError("only an empty string retracts a finding")
     finding = finding.strip()
     item, task_text = exchange._context_task(task_id)
     plan = plan_context(str(exchange.project), task_text) if finding else None

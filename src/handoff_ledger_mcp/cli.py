@@ -6,13 +6,18 @@ import json
 from pathlib import Path
 import sqlite3
 import sys
+from tempfile import TemporaryDirectory
+from uuid import uuid4
 
 from . import checkpoints
+from .agent_memory import binding, pool_directories
 from .evidence import EvidenceError
 from .git_state import diff_stat
 from .exchange import ConnectorError, Exchange
 from .memory_flow import MemoryFlow, MemoryFlowError
 from .memory_import import discover, import_selected
+from .pool_import import export_to_pool, import_to_project
+from .recall import active_rows, report as memory_report
 from .server import serve
 
 STARTER_PROJECT_CONTEXT = """# Project Context
@@ -40,7 +45,11 @@ def _config_snippet(
     home: str | None = None,
     installed: bool = False,
     codex_batch: bool = False,
+    instance: str | None = None,
+    archive_task: str | None = None,
+    isolated_instance: bool = False,
 ) -> dict | str:
+    binding(agent, instance, archive_task)
     command = sys.executable if installed else "uvx"
     args = ["-m", "handoff_ledger_mcp"] if installed else ["handoff-ledger-mcp"]
     if project is not None:
@@ -52,6 +61,12 @@ def _config_snippet(
     if home:
         args += ["--home", home]
     args += ["serve", "--agent", agent]
+    if instance:
+        args += ["--instance", instance]
+    if isolated_instance:
+        args.append("--isolated-instance")
+    if archive_task:
+        args += ["--archive-task", archive_task]
 
     if client_format == "codex":
         quoted_args = ", ".join(json.dumps(item, ensure_ascii=False) for item in args)
@@ -98,6 +113,8 @@ def _approve_memory_entry(mf: MemoryFlow, entry_id: str, actor: str) -> dict:
     entry = mf.get_entry(entry_id)
     if entry is None:
         raise MemoryFlowError(f"unknown entry_id: {entry_id}")
+    if entry["stage"] != "candidate":
+        raise MemoryFlowError("review requires a pending candidate")
     token = None
     if entry["kind"] in ("decision", "agreement"):
         token = mf.issue_grant(f"confirm:{entry_id}")["token"]
@@ -313,6 +330,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Opt in to unattended Codex status, handoff and draft tools only (generates TOML)",
     )
     p_config.add_argument("--agent", help="Agent identifier (defaults to the client format; generic keeps claude-code)")
+    for command in (p_config, p_serve):
+        identity = command.add_mutually_exclusive_group()
+        identity.add_argument("--instance", help="Stable per-agent role for private notes and independent feed cursors")
+        identity.add_argument("--isolated-instance", action="store_true",
+                              help="One worker per stdio process, with temporary private notes and context")
+        command.add_argument("--archive-task", help="Restrict the five context archive tools to one task")
     p_config.add_argument(
         "--format",
         dest="client_format",
@@ -403,6 +426,13 @@ def build_parser() -> argparse.ArgumentParser:
     mem_sub = p_mem.add_subparsers(dest="memory_command", required=True)
 
     mem_sub.add_parser("discover", help="Discover memory/instruction files from Claude, Codex, OpenCode, Cursor, etc.")
+    mem_sub.add_parser("report", help="Local counts and possible conflicts, without memory bodies")
+    export = mem_sub.add_parser("export", help="Copy one active project entry to a local pool")
+    export.add_argument("entry_id")
+    restore = mem_sub.add_parser("reuse", help="Propose selected pool files for local review")
+    restore.add_argument("paths", nargs="+")
+    for action in (export, restore):
+        action.add_argument("--pool", choices=["local", "parent", "public"], required=True)
 
     p_mem_import = mem_sub.add_parser("import", help="Import discovered agent memory files as candidates")
     p_mem_import.add_argument("paths", nargs="*", help="Discovered paths to import (omit with --all to import all)")
@@ -441,6 +471,8 @@ def mcp_main() -> int:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.command == "serve" and args.isolated_instance and not args.agent:
+        parser.error("--isolated-instance requires --agent")
     try:
         if args.command == "doctor":
             from .doctor import diagnose
@@ -466,6 +498,9 @@ def main(argv: list[str] | None = None) -> int:
                 home=args.home,
                 installed=args.installed,
                 codex_batch=args.codex_batch,
+                instance=args.instance,
+                isolated_instance=args.isolated_instance,
+                archive_task=args.archive_task,
             )
             if isinstance(snippet, str):
                 print(snippet, end="")
@@ -479,7 +514,14 @@ def main(argv: list[str] | None = None) -> int:
             memory_dir=args.memory_dir,
         )
         if args.command == "serve":
-            serve(exchange, client=args.agent, home=args.home)
+            if args.isolated_instance:
+                with TemporaryDirectory(prefix="ledger-worker-") as private_home:
+                    serve(exchange, client=args.agent, home=args.home,
+                          instance="worker-" + uuid4().hex, archive_task=args.archive_task,
+                          private_home=private_home)
+            else:
+                serve(exchange, client=args.agent, home=args.home,
+                      instance=args.instance, archive_task=args.archive_task)
             return 0
 
         if args.command == "init":
@@ -600,7 +642,19 @@ def main(argv: list[str] | None = None) -> int:
             result = exchange.handoff_snapshot()
         elif args.command == "memory":
             mf = MemoryFlow(str(exchange.project), memory_dir=exchange.memory_dir_name)
-            if args.memory_command == "discover":
+            if args.memory_command == "report":
+                result = memory_report(mf, exchange)
+            elif args.memory_command in ("export", "reuse"):
+                pool = pool_directories(exchange.project, home=args.home)[args.pool]
+                if args.memory_command == "export":
+                    row = next((r for r in active_rows(mf) if r["id"] == args.entry_id), None)
+                    if row is None:
+                        raise MemoryFlowError("export requires active project memory")
+                    result = export_to_pool(row, pool, "entries", exclusive=True)
+                else:
+                    result = import_to_project(pool, args.paths, source_scope=args.pool,
+                                               memory_flow=mf, as_candidate=True)
+            elif args.memory_command == "discover":
                 result = {"project": str(exchange.project), "sources": discover(exchange.project)}
             elif args.memory_command == "import":
                 selected = (

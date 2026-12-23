@@ -187,8 +187,12 @@ def _check_sensitive(rel):
     return ext
 
 
-def _check_text_extension(rel):
+def _check_text_extension(rel, *, receipt=False):
     """Only ordinary source/document text extensions are allowlisted."""
+    # A root ignore rule can change what Git reports. Hash it for quick
+    # handoffs only. Context readers and formal allowlists keep their policy.
+    if receipt and rel == ".gitignore":
+        return
     ext = os.path.splitext(rel.rsplit("/", 1)[-1].rstrip(". "))[1]
     if ext not in _TEXT_EXTS:
         raise EvidenceError("unsupported file type is not allowed: %s" % rel, reason="unsupported_type")
@@ -207,7 +211,7 @@ def _is_link(path):
     return False
 
 
-def _resolve_inside(project, rel):
+def _resolve_inside(project, rel, *, receipt=False):
     """Resolve `rel` under `project`, rejecting symlink/junction escapes.
 
     The final resolved path is re-validated against sensitive names so that a
@@ -242,7 +246,7 @@ def _resolve_inside(project, rel):
         cursor = parent
     relative_real = os.path.relpath(real, project).replace(os.sep, "/")
     _check_sensitive(relative_real)
-    _check_text_extension(relative_real)
+    _check_text_extension(relative_real, receipt=receipt)
     return real
 
 
@@ -287,6 +291,48 @@ def _hash_file(path, rel, max_bytes):
     return total, digest.hexdigest()
 
 
+def _windows_volume_alias(root, recorded, current):
+    """Compare both Windows serial formats on a single live directory handle.
+
+    Old CPython used BY_HANDLE_FILE_INFORMATION. Newer versions can use
+    FILE_ID_INFO. Never accept a guessed or truncated serial on its own.
+    """
+    if os.name != "nt" or recorded[1] != current[1]:
+        return False
+    import ctypes as c
+    from ctypes import wintypes as w
+
+    class Legacy(c.Structure):
+        _fields_ = [("attributes", w.DWORD), ("times", w.FILETIME * 3),
+                    ("volume", w.DWORD), ("size", w.DWORD * 2), ("links", w.DWORD),
+                    ("high", w.DWORD), ("low", w.DWORD)]
+
+    class Modern(c.Structure):
+        _fields_ = [("volume", c.c_uint64), ("identifier", c.c_ubyte * 16)]
+
+    kernel = c.WinDLL("kernel32")
+    open_dir = kernel.CreateFileW
+    open_dir.argtypes = (w.LPCWSTR, w.DWORD, w.DWORD, w.LPVOID, w.DWORD, w.DWORD, w.HANDLE)
+    open_dir.restype = w.HANDLE
+    handle = open_dir(root, 0, 7, None, 3, 0x02000000, None)  # OPEN_EXISTING, BACKUP_SEMANTICS
+    if handle in (None, w.HANDLE(-1).value):
+        return False
+    try:
+        old, new = Legacy(), Modern()
+        if not kernel.GetFileInformationByHandle(w.HANDLE(handle), c.byref(old)):
+            return False
+        if not kernel.GetFileInformationByHandleEx(w.HANDLE(handle), 18, c.byref(new), c.sizeof(new)):
+            return False
+        old_id = (old.high << 32) | old.low
+        new_id = int.from_bytes(bytes(new.identifier), "little")
+        return (old_id == new_id == current[1]
+                and {old.volume, new.volume} == {current[0], recorded[0]})
+    except (AttributeError, OSError):
+        return False
+    finally:
+        kernel.CloseHandle(w.HANDLE(handle))
+
+
 def _project_id(project, stat_result):
     return {
         "path": project,
@@ -294,9 +340,9 @@ def _project_id(project, stat_result):
     }
 
 
-def _validate_rel(rel):
+def _validate_rel(rel, *, receipt=False):
     _check_sensitive(rel)
-    _check_text_extension(rel)
+    _check_text_extension(rel, receipt=receipt)
 
 
 def _fold_path(rel):
@@ -307,7 +353,7 @@ def _fold_path(rel):
 # --------------------------------------------------------------------------- #
 # Public API
 # --------------------------------------------------------------------------- #
-def build_manifest(project, relative_paths, max_bytes=1048576):
+def build_manifest(project, relative_paths, max_bytes=1048576, *, receipt=False):
     """Build a deterministic manifest for an explicit file allowlist."""
     root = _canonical_project(project)
     if isinstance(relative_paths, (str, bytes, os.PathLike)):
@@ -325,8 +371,8 @@ def build_manifest(project, relative_paths, max_bytes=1048576):
     seen = {}
     for item in items:
         rel = _normalize_relative(item)
-        _validate_rel(rel)
-        real = _resolve_inside(root, rel)
+        _validate_rel(rel, receipt=receipt)
+        real = _resolve_inside(root, rel, receipt=receipt)
         alias = _fold_path(rel)
         if alias in seen:
             if seen[alias][0] == rel:
@@ -366,7 +412,7 @@ def _is_int(value):
     return isinstance(value, int) and not isinstance(value, bool)
 
 
-def verify_manifest(project, manifest):
+def verify_manifest(project, manifest, *, receipt=False):
     """Re-verify a manifest against current files.  Hashes are recomputed."""
     root = _canonical_project(project)
     _require(isinstance(manifest, dict), "manifest must be an object")
@@ -389,7 +435,7 @@ def verify_manifest(project, manifest):
         and all(_is_int(part) for part in dev_ino),
         "manifest project is malformed",
     )
-    if dev_ino != current["dev_ino"]:
+    if dev_ino != current["dev_ino"] and not _windows_volume_alias(root, dev_ino, current["dev_ino"]):
         raise EvidenceError("project identity mismatch")
     entries = manifest.get("files")
     _require(isinstance(entries, list) and entries, "manifest files must be a non-empty list")
@@ -406,7 +452,7 @@ def verify_manifest(project, manifest):
         alias = _fold_path(rel)
         _require(alias not in seen_alias, "duplicate file entry alias")
         seen_alias.add(alias)
-        _validate_rel(rel)
+        _validate_rel(rel, receipt=receipt)
         size = entry.get("size")
         _require(_is_int(size) and 0 <= size <= max_bytes, "malformed file entry size")
         _require(_valid_hex_sha(entry.get("sha256")), "malformed file entry sha256")
@@ -418,7 +464,7 @@ def verify_manifest(project, manifest):
     for rel in sorted(expected):
         entry = expected[rel]
         try:
-            real = _resolve_inside(root, rel)
+            real = _resolve_inside(root, rel, receipt=receipt)
             actual_size, actual_sha = _hash_file(real, rel, max_bytes)
         except EvidenceError as exc:
             problems.append({"path": rel, "reason": str(exc)})

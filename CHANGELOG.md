@@ -1,5 +1,32 @@
 # Changelog · 版本记录
 
+## Handoff Ledger MCP 0.4.0
+
+- 新增 `--isolated-instance`，每个 stdio 进程使用独立的临时笔记和上下文。Windows 回执可核验同一目录的两种卷标识。
+- Added process-private notes and archives for parallel agents. Windows receipts now recognize both volume serial formats after checking the same directory handle.
+
+- 同一客户端可在独立连接中按角色分开笔记和增量进度。归档支持启动时绑定任务，旧配置保留原有行为。
+- 接手时单列决策，支持按 ID 查全文、翻页读取决策、提示重复与可能的冲突。新增本地统计和维护者控制的记忆池复用。
+- Added named instances, task-bound archive tools, explicit feed acknowledgements, decision-first recall, retrieval metrics and reviewed local pool transfers. See the four-process roles demo. No new MCP approval tools.
+
+### Task handoffs · 任务交接
+
+- `task_resume` reads the current operator direction, check freshness, open questions and formal review state. Inspect full records with `task_handoff`.
+- `context_window` reads a short passage of a planned source. Named clients can share or retract an observation with `context_share`. Pinned memory is deduplicated before clipping.
+- `hl doctor` checks two disposable local MCP processes. Existing batch approvals stay unchanged.
+- 方向决定、过期提示与审批状态随交接一起显示。按需读取资料片段，支持分享和撤回有来源的结论。自检使用临时仓库，不调用外部模型。
+
+### Upgrade · 升级
+
+Back up the ledger and stop writers before upgrading. Keep existing project paths, agent names and storage locations. Use one process per worker for temporary isolation. A shared connection has one identity.
+
+升级前先备份账本，暂停写入。保留项目路径、客户端名称及存储位置。需要隔离临时笔记时，每个智能体单独启动一个服务进程。共用连接会共用身份。
+
+```sh
+python -m pip install --upgrade handoff-ledger-mcp==0.4.0
+hl doctor
+```
+
 ## Handoff Ledger MCP 0.3.0
 
 Set a goal, a file list and acceptance criteria once. Agents can investigate and retry within that scope. If a change needs your judgment, compare the current and proposed values, the reason and the risk. Other work can continue while you decide.

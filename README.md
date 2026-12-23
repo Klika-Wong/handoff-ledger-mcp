@@ -68,6 +68,10 @@ hl direction ttl-fix --plan ttl.py --plan test.py
 
 **0.3.0 方向设置**　用 `hl direct` 约定目标、文件范围和验收条件。助手自主调试和重试，改变方向时再请你决定。[查看示例](README.zh-CN.md#人定方向助手自主执行)
 
+**0.4.0 并行协作**　同一个宿主下的开发者和审查者可用独立的 `--instance` 保存各自的笔记和阅读进度，并通过 `--archive-task` 限定归档范围。参见[角色配置与记忆复用](README.zh-CN.md#在同一个宿主里分开开发和审查)。
+
+并行智能体可各自启动独立的 `hl --project . serve --agent codex --isolated-instance`。即使任务相同，私有笔记和上下文也分开保存。正常退出后临时数据清理，需接续的进度请先写入共享交接。
+
 ## 快速开始
 
 准备 Git 和带 SQLite FTS5 的 Python 3.10+ 虚拟环境。想先看动图里的结果，下载并解压上面的 ZIP，在含 `pyproject.toml` 的目录运行。
@@ -76,6 +80,9 @@ hl direction ttl-fix --plan ttl.py --plan test.py
 python -m pip install .
 python examples/handoff_demo.py
 python examples/direction_demo.py
+python examples/resume_demo.py
+python examples/roles_demo.py
+hl doctor
 ```
 
 看到 `"changed": ["src/auth.py"]` 和 `PASS` 就跑通了。只想装工具时，[PyPI](https://pypi.org/project/handoff-ledger-mcp/) 上的安装命令是 `python -m pip install handoff-ledger-mcp`。

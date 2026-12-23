@@ -1,5 +1,6 @@
 """Read-only cross-agent progress from public ledger records. No native chat access."""
 
+from .context_routes import ContextRouteError
 from .evidence import verify_manifest
 from .exchange import ConnectorError, Exchange
 
@@ -22,6 +23,8 @@ def resume(exchange: Exchange, task_id: str) -> dict:
         raise ConnectorError("unknown task or handoff topic")
     task = exchange.get(task_id) if formal else {}
     state = task.get("state", "handoff")
+    if formal and note["task_state"] != state:
+        raise ConnectorError("task changed during resume; read the task again")
     receipt = note["receipt"]
     result = dict(
         task_id=task_id,
@@ -30,24 +33,34 @@ def resume(exchange: Exchange, task_id: str) -> dict:
         revision=note["revision"],
         author=note["author"],
         receipt=receipt,
+        progress=note["progress"],
+        saved_at=note["saved_at"],
+        recommended_action=note["recommended_action"],
+        check_freshness=note["check_freshness"],
+        check_source=note["check_source"],
+        check_counts={status: sum(c["status"] == status for c in note["checks"])
+                      for status in ("passed", "failed", "not_run")},
+        recheck_reasons=note["recheck_reasons"] if note["revision"] else [],
         next_action=_NEXT[state],
         warnings=[],
     )
-    # Keep the operator's current scope separate from self-reported progress.
-    for key in ("direction", "progress", "recommended_action", "check_freshness",
-                "check_source", "recheck_reasons", "saved_at"):
-        if key in note:
-            result[key] = note[key]
+    # Share the current operator record without clipping it to a preview or mixing
+    # it with the worker's statements. Check commands stay in the full handoff.
+    if "direction" in note:
+        result["direction"] = note["direction"]
+    for key in ("question", "next", "pending"):
+        if note["progress"].get(key):
+            result[key] = note["progress"][key]
     if not formal:
+        if not note["revision"]:
+            result["next_action"] = "Read the direction and capture the first checkpoint."
+        elif result["recommended_action"] == "ask_human":
+            result["next_action"] = "Ask the operator about the open question."
+        elif result["recommended_action"] == "recheck":
+            result["next_action"] = "Recheck the evidence in scope before relying on it."
         if note.get("direction", {}).get("pending"):
             result["warnings"].append("direction_pending")
-            result["next_action"] = "Keep working within the current scope. The proposed change awaits a decision."
-        elif note["recommended_action"] == "ask_human":
-            result["next_action"] = "Check the open question with the operator."
-        elif not note["revision"]:
-            result["next_action"] = "Review the operator's scope before starting."
-        if note["revision"] and (note["recommended_action"] == "recheck" or note["recheck_reasons"]):
-            result["next_action"] = "Recheck the saved checkpoint. " + result["next_action"]
+            result["next_action"] += " Continue within the current scope only while the proposal is pending."
     if formal:
         body = task["body"]
         result.update(
@@ -61,7 +74,15 @@ def resume(exchange: Exchange, task_id: str) -> dict:
         if result["recoveries"]:
             result["warnings"].append("recovered_task_check_handoff_revision")
         if state in ("queued", "running", "review", "blocked"):
-            result["evidence"] = exchange.context_plan(task_id)["evidence"]
+            try:
+                result["evidence"] = exchange.context_plan(task_id)["evidence"]
+            except ContextRouteError:
+                result["evidence"] = []
+                result["warnings"].append("context_unavailable")
+            if exchange.get(task_id) != task:
+                raise ConnectorError("task changed during resume; read the task again")
+    if formal and state in ("queued", "running") and result.get("question"):
+        result["next_action"] = "Ask the operator about the open question before proceeding."
     # Keep handoff text, submission and independent review separate. A successful
     # check of recorded files never upgrades a task or certifies test results.
     for name, value in (
@@ -86,6 +107,10 @@ def resume(exchange: Exchange, task_id: str) -> dict:
             if receipt["changed"] or receipt["missing"]
             else "handoff_coverage_unverified"
         )
+    if note["revision"] and any(c["status"] != "passed" for c in note["checks"]):
+        result["warnings"].append("checks_incomplete_or_failed")
+    if result["recheck_reasons"] and receipt["verified"]:
+        result["warnings"].append("recheck_snapshot")
     if result["warnings"]:
         result["next_action"] = (
             "Check warnings and original records first. " + result["next_action"]
