@@ -68,6 +68,7 @@ include = [
   "/docs/team.zh-CN.md",
   "/docs/peers.en.md",
   "/docs/peers.zh-CN.md",
+  "/docs/offline-exchange.md",
   "/CONTRIBUTING.md",
   "/CHANGELOG.md",
   "/LICENSE",

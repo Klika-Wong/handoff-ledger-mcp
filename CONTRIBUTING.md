@@ -33,6 +33,7 @@ python -X utf8 examples/handoff_demo.py
 python -X utf8 examples/direction_demo.py
 hl doctor
 python -X utf8 examples/resume_demo.py
+python -X utf8 examples/offline_exchange_demo.py
 python -X utf8 examples/context_benchmark.py
 ```
 
