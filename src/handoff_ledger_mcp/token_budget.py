@@ -25,9 +25,11 @@ _USAGE_KEYS = {
 }
 
 OBSERVABILITY_LIMITS = (
-    "Only dispatches managed through this ledger are recorded.",
+    "Only topic-listener dispatches managed through this ledger are recorded; team runs are not included.",
     "Independent host calls, manual CLI/IDE sessions, and external retries outside the ledger cannot be observed.",
     "When provider token counters are missing or a dispatch outcome is uncertain, exact provider billing is unknown.",
+    "Local estimates cover task JSON and validated summary text, excluding host instructions, operator briefs and hidden output.",
+    "Bundled host adapters currently return text only; provider counters require a responder returning ReplyWithUsage.",
 )
 
 
@@ -137,7 +139,7 @@ def normalize_usage(raw_usage: dict[str, Any] | None) -> dict[str, Any]:
     else:
         # OpenAI/Codex-style `cached_input_tokens` is a subset of `input_tokens`;
         # separate `cache_read_tokens` defaults to disjoint unless explicitly flagged.
-        included = cached_in is not None and cache_read is None
+        included = cached_in is not None
 
     if included and inp is not None and resolved_cache_read is not None and resolved_cache_read > inp:
         raise ValueError("cached input tokens cannot exceed input_tokens when included")
@@ -184,14 +186,17 @@ def _budget_charge(
     total = _provider_total(inp, out, cache_read, cache_write, included)
     if total is not None:
         return total, "provider"
-    if inp is not None or out is not None:
-        charged = (inp if inp is not None else est_in) + (out if out is not None else est_out)
-        if cache_read is not None and not included:
-            charged += cache_read
-        if cache_write is not None:
-            charged += cache_write
-        return charged, "partial_estimate"
-    return est_in + est_out, "estimated"
+    charged_input = inp if inp is not None else est_in
+    if cache_read is not None:
+        # A measured subset is a lower bound when its input total is missing.
+        charged_input = max(charged_input, cache_read) if included else charged_input + cache_read
+    charged = charged_input + (out if out is not None else est_out)
+    if cache_write is not None:
+        charged += cache_write
+    source = "partial_estimate" if any(
+        value is not None for value in (inp, out, cache_read, cache_write)
+    ) else "estimated"
+    return charged, source
 
 
 def record_reservation(
@@ -365,6 +370,19 @@ def mark_uncertain_for_route(db, topic: str, agent: str) -> int:
     return _lock_uncertain_rows(db, rows)
 
 
+def mark_uncertain_for_owner(db, owner: str) -> int:
+    """Fence only the exiting worker, not a successor that acquired its expired lease."""
+    rows = db.execute(
+        """SELECT t.plan, t.topic, t.agent, t.revision, t.reserved_tokens
+           FROM token_usage t JOIN peer_deliveries d
+             ON d.topic=t.topic AND d.agent=t.agent AND d.revision=t.revision
+             AND coalesce(d.plan,'')=t.plan
+           WHERE d.owner=? AND t.status='reserved'""",
+        (owner,),
+    ).fetchall()
+    return _lock_uncertain_rows(db, rows)
+
+
 def mark_uncertain_for_plan(db, plan: str) -> int:
     """Lock all in-flight reservations for a revoked plan so budget is never restored."""
     rows = db.execute(
@@ -397,11 +415,13 @@ def _aggregate(rows: list[dict[str, Any]]) -> dict[str, Any]:
 
     est_in = 0
     est_out: int | None = None
+    estimated_outputs = 0
     estimated_only = 0
 
     for row in rows:
         est_in += row["est_input_tokens"]
         if row["est_output_tokens"] is not None:
+            estimated_outputs += 1
             est_out = (est_out or 0) + row["est_output_tokens"]
         if row["reconciliation_source"] in ("estimated", "partial_estimate"):
             estimated_only += 1
@@ -461,9 +481,14 @@ def _aggregate(rows: list[dict[str, Any]]) -> dict[str, Any]:
         },
         "local_estimates": {
             "estimator": ESTIMATOR,
+            "input_scope": "task_json_only",
+            "output_scope": "validated_summary_only",
             "input_tokens": est_in,
             "output_tokens": est_out,
-            "total_tokens": est_in + (est_out or 0),
+            "total_tokens": est_in + (est_out or 0) if estimated_outputs == dispatches else None,
+            "estimated_output_dispatches": estimated_outputs,
+            "unknown_output_dispatches": dispatches - estimated_outputs,
+            "partial": estimated_outputs < dispatches,
             "estimated_only_dispatches": estimated_only,
         },
     }
@@ -484,6 +509,8 @@ def report(ex, *, topic: str | None = None, approval: str | None = None) -> dict
     where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
 
     with ex.connect() as db:
+        # Keep usage rows and schedule headroom on the same read snapshot.
+        db.execute("BEGIN")
         rows = [
             dict(r)
             for r in db.execute(

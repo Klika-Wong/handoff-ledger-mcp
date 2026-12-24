@@ -247,6 +247,150 @@ class TestTokenBudget(unittest.TestCase):
         self.assertEqual(finished["token_spent"], 400)
         self.assertEqual(finished["token_remaining"], 650)
 
+    def test_equal_cache_aliases_do_not_change_included_input_accounting(self):
+        spec = _plan(_route(), tokens=5000)
+        approval = schedules.authorize(self.ex, spec)
+        with Listener(self.ex, "north", "codex", "local-sim", plan=approval) as worker:
+            self.emit()
+            worker.step(lambda _: ReplyWithUsage("cached answer", {
+                "input_tokens": 1000, "output_tokens": 200,
+                "cached_input_tokens": 600, "cache_read_tokens": 600,
+            }))
+        report = token_budget.report(self.ex, approval=approval)
+        provider = report["task_totals"]["provider_reported"]
+        self.assertEqual(provider["total_tokens"], 1200)
+        self.assertEqual(provider["non_cached_input_tokens"], 400)
+        self.assertEqual(report["budget"]["token_spent"], 1200)
+
+    def test_partial_cache_counters_are_not_discarded_or_undercounted(self):
+        cases = (
+            # Disjoint cache counters are still measured usage without input/output.
+            ({"cache_read_tokens": 600, "cache_write_tokens": 100}, 700),
+            # Included cache usage is a lower bound for an unreported input total.
+            ({"cached_input_tokens": 600, "output_tokens": 20}, 620),
+        )
+        for index, (usage, minimum) in enumerate(cases):
+            with self.subTest(usage=usage):
+                topic = f"cache-{index}"
+                spec = _plan(_route(topic), tokens=5000)
+                approval = schedules.authorize(self.ex, spec)
+                with Listener(self.ex, topic, "codex", "local-sim", plan=approval) as worker:
+                    self.emit(topic)
+                    worker.step(lambda _: ReplyWithUsage("ok", usage))
+                report = token_budget.report(self.ex, approval=approval)
+                self.assertGreaterEqual(report["budget"]["token_spent"], minimum)
+                self.assertIsNone(report["task_totals"]["provider_reported"]["total_tokens"])
+                with self.ex.connect() as db:
+                    source = db.execute(
+                        "SELECT reconciliation_source FROM token_usage WHERE plan=?", (approval,)
+                    ).fetchone()[0]
+                self.assertEqual(source, "partial_estimate")
+
+    def test_expired_listener_exit_does_not_settle_successor_reservation(self):
+        spec = _plan(_route(), tokens=5000)
+        approval = schedules.authorize(self.ex, spec)
+        with Listener(self.ex, "north", "codex", "local-sim", plan=approval) as old:
+            self.emit()
+            with self.ex.connect() as db:
+                db.execute("UPDATE peer_listeners SET expires=0 WHERE owner=?", (old.owner,))
+            with Listener(self.ex, "north", "codex", "local-sim", plan=approval) as successor:
+                def respond(_):
+                    before = schedules.control(self.ex, approval)
+                    self.assertGreater(before["token_reserved"], 0)
+                    # The expired process finally unwinds after its replacement dispatched.
+                    old.__exit__(None, None, None)
+                    after = schedules.control(self.ex, approval)
+                    self.assertEqual(after["token_reserved"], before["token_reserved"])
+                    self.assertEqual(after["token_spent"], 0)
+                    return ReplyWithUsage("successor answer", {
+                        "input_tokens": 10, "output_tokens": 20,
+                    })
+
+                successor.step(respond)
+        report = token_budget.report(self.ex, approval=approval)
+        self.assertEqual(report["budget"]["token_spent"], 30)
+        self.assertEqual(report["budget"]["token_reserved"], 0)
+        self.assertEqual(report["task_totals"]["uncertain"], 0)
+        self.assertEqual(report["task_totals"]["reconciled"], 1)
+
+    def test_in_flight_accounting_is_consistent_without_a_token_limit(self):
+        spec = _plan(_route())
+        approval = schedules.authorize(self.ex, spec)
+        with Listener(self.ex, "north", "codex", "local-sim", plan=approval) as worker:
+            self.emit()
+
+            def respond(_):
+                report = token_budget.report(self.ex, approval=approval)
+                reserved = report["task_totals"]["budget_reserved_tokens"]
+                self.assertGreater(reserved, 0)
+                self.assertEqual(report["budget"]["token_reserved"], reserved)
+                self.assertIsNone(report["budget"]["token_remaining"])
+                return ReplyWithUsage("done", {"input_tokens": 10, "output_tokens": 5})
+
+            worker.step(respond)
+        report = token_budget.report(self.ex, approval=approval)
+        self.assertEqual(report["budget"]["token_spent"], 15)
+        self.assertEqual(report["budget"]["token_reserved"], 0)
+
+    def test_unknown_output_does_not_become_zero_in_local_estimated_total(self):
+        spec = _plan(_route(), tokens=5000)
+        approval = schedules.authorize(self.ex, spec)
+        with Listener(self.ex, "north", "codex", "local-sim", plan=approval) as worker:
+            self.emit()
+
+            def respond(_):
+                estimates = token_budget.report(self.ex, approval=approval)["task_totals"]["local_estimates"]
+                self.assertIsNone(estimates["output_tokens"])
+                self.assertIsNone(estimates["total_tokens"])
+                self.assertTrue(estimates["partial"])
+                self.assertEqual(estimates["unknown_output_dispatches"], 1)
+                raise TimeoutError("synthetic unknown outcome")
+
+            with self.assertRaises(TimeoutError):
+                worker.step(respond)
+        estimates = token_budget.report(self.ex, approval=approval)["task_totals"]["local_estimates"]
+        self.assertIsNone(estimates["total_tokens"])
+        self.assertTrue(estimates["partial"])
+        self.assertEqual(estimates["unknown_output_dispatches"], 1)
+
+    def test_report_reads_usage_and_budget_from_one_snapshot(self):
+        # WAL permits a completion between the report's two SELECTs.
+        with self.ex.connect() as db:
+            db.execute("PRAGMA journal_mode=WAL")
+        spec = _plan(_route(), tokens=5000)
+        approval = schedules.authorize(self.ex, spec)
+        with Listener(self.ex, "north", "codex", "local-sim", plan=approval) as worker:
+            self.emit()
+
+            def respond(_):
+                original = schedules.details
+
+                def complete_between_reads(db, ident):
+                    self.assertTrue(token_budget.reconcile_dispatch(
+                        self.ex, approval, "north", "codex", 1,
+                        reply_text="done", raw_usage={"input_tokens": 10, "output_tokens": 5},
+                    ))
+                    return original(db, ident)
+
+                with patch.object(schedules, "details", side_effect=complete_between_reads):
+                    report = token_budget.report(self.ex, approval=approval)
+                self.assertEqual(report["task_totals"]["in_flight"], 1)
+                self.assertEqual(
+                    report["budget"]["token_reserved"],
+                    report["task_totals"]["budget_reserved_tokens"],
+                )
+                self.assertEqual(
+                    report["budget"]["token_spent"],
+                    report["task_totals"]["budget_charged_tokens"],
+                )
+                return ReplyWithUsage("done", {"input_tokens": 10, "output_tokens": 5})
+
+            worker.step(respond)
+        report = token_budget.report(self.ex, approval=approval)
+        self.assertEqual(report["budget"]["token_spent"], 15)
+        self.assertEqual(report["task_totals"]["budget_charged_tokens"], 15)
+        self.assertEqual(report["budget"]["token_reserved"], 0)
+
     def test_duplicate_replies_and_crash_restart_reconcile_once(self):
         spec = _plan(_route("north", "codex", limit=1), calls=1, tokens=1000, token_output_reserve=200)
         approval = schedules.authorize(self.ex, spec)

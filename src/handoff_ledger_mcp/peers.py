@@ -140,7 +140,7 @@ class Listener:
             db.execute("""UPDATE peer_deliveries SET status=CASE WHEN status='running'
                 THEN 'uncertain' ELSE 'cancelled' END WHERE owner=? AND
                 (status='running' OR (plan IS NULL AND status='queued'))""", (self.owner,))
-            token_budget.mark_uncertain_for_route(db, *self.key)
+            token_budget.mark_uncertain_for_owner(db, self.owner)
             db.execute("DELETE FROM peer_listeners WHERE owner=?", (self.owner,))
 
     def renew(self, db):

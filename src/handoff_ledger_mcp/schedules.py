@@ -222,7 +222,7 @@ def reserve_dispatch(db, ident, topic, host, size, *, revision=None, model="", e
     if not db.execute("""UPDATE routes SET used=used+1 WHERE plan=? AND topic=?
             AND agent=? AND used<quota""", (ident, topic, host)).rowcount:
         raise ValueError("route exhausted")
-    if info["token_limit"] is not None:
+    if revision is not None or info["token_limit"] is not None:
         db.execute("UPDATE schedules SET token_reserved=token_reserved+? WHERE id=?", (reservation, ident))
     if revision is not None:
         token_budget.record_reservation(
