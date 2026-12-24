@@ -2,6 +2,9 @@
 
 ## Unreleased · 开发中
 
+- Add opt-in operator-selected JSON artifact verification with exact-version receipts, deadlines, cancellation and revocation; independent results never grant operator acceptance.
+- 新增操作者选定的 JSON 产物验证，回执绑定精确版本，支持截止、取消和撤权；独立结果不授予最终验收。
+
 - 新增双端自主分工、协作请求、认领、证据复核和争议处置。
 - Add bounded peer projects with negotiated claims, cited reviews and dispute escalation.
 

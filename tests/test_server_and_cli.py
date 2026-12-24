@@ -220,6 +220,7 @@ class TestServerAndCLI(unittest.TestCase):
             expected = {
                 "handoff_status",
                 "team_read",
+                "team_verification_receipts",
                 "project_brief",
                 "task_propose",
                 "task_get",
@@ -250,7 +251,8 @@ class TestServerAndCLI(unittest.TestCase):
                 and t.annotations.model_dump(by_alias=True)["readOnlyHint"] is True
                 and t.annotations.model_dump(by_alias=True)["destructiveHint"] is False
             }
-            self.assertEqual(readonly, {"handoff_status", "task_get", "context_plan", "team_read"})
+            self.assertEqual(readonly, {"handoff_status", "task_get", "context_plan", "team_read",
+                                       "team_verification_receipts"})
             anonymous = build_server(ex, home=home)
             public = {t.name for t in asyncio.run(anonymous.list_tools())}
             self.assertEqual(public, expected - {"private_note", "private_recall", "context_share"})

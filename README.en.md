@@ -189,6 +189,8 @@ hl --project . team-status --run <ID>
 
 Manual mode launches no model. Two bound MCP clients advance the run with `team_read` and `team_submit`. **Automatic mode sends the goal and shared work to both model providers and consumes quota.** Check `hl --project . discover` first, then drop `--manual`. Call and input limits cap usage, not cost. Validate the output independently after peer review.
 
+Optional [operator-selected artifact verification](docs/verifiers.md) runs the installed read-only JSON verifier against an exact artifact version. Its persistent results stay separate from peer review and final operator acceptance. Try `python -X utf8 examples/artifact_verifier_demo.py` without model calls.
+
 In one fictional fulfillment project, Antigravity claimed allocation and Codex claimed reporting. They exchanged worked examples and reviewed each other's queries. An independent checker matched all 420 view comparisons across 105 datasets. [Run, pause and review a project](https://github.com/Klika-Wong/handoff-ledger-mcp/blob/main/docs/peers.en.md#peer-projects)
 
 ## Run from source

@@ -6,7 +6,7 @@ import json
 import time
 import uuid
 
-from . import hosts, schedules, team_protocol as protocol
+from . import artifact_verifier, hosts, schedules, team_protocol as protocol
 from .peer_context import digest, encoded
 
 
@@ -16,6 +16,7 @@ def initialize(db):
     db.execute("""CREATE TABLE IF NOT EXISTS team_turns(
         run TEXT, revision INTEGER, actor TEXT, phase TEXT, status TEXT, answer TEXT,
         started REAL, ended REAL, chars INTEGER, PRIMARY KEY(run,revision,actor))""")
+    artifact_verifier.initialize(db)
 
 
 def config(ex, goal, calls, chars, manual, models):
@@ -61,7 +62,8 @@ def read(ex, ident, actor=None, revision=None):
         log = [dict(r) for r in db.execute("""SELECT revision,actor,phase,status,started,ended,chars
             FROM team_turns WHERE run=? ORDER BY revision,actor""", (ident,))]
         result = dict(run=ident, board=board, manual=manual, budget=quota, turns=log,
-                      pending=available, acceptance="peer review only")
+                      pending=available, acceptance="peer review only",
+                      independent_verification=artifact_verifier.summary(db, ident, board))
         if revision is not None:
             if type(revision) is not int or not 0 < revision < board["revision"]:
                 raise ValueError("expected an already published round")
