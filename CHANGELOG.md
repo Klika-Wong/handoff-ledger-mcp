@@ -2,6 +2,9 @@
 
 ## Unreleased · 开发中
 
+- 新增双端自主分工、协作请求、认领、证据复核和争议处置。
+- Add bounded peer projects with negotiated claims, cited reviews and dispute escalation.
+
 - 新增按计划授权、跨任务预算、离线排队、工作进程守护、分层上下文和暂存结果恢复。
 - Add plan-scoped quotas, offline queues, worker supervision, bounded shared context and durable reply recovery.
 

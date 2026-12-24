@@ -122,6 +122,8 @@ class Exchange:
                 db.execute("ALTER TABLE task_handoffs ADD COLUMN receipt TEXT")
             checkpoints.initialize(db)
             peers.initialize(db)
+            from . import team
+            team.initialize(db)
             directions.initialize(db)
             db.execute(
                 "CREATE TABLE IF NOT EXISTS history_task_clock(id TEXT PRIMARY KEY, at TEXT NOT NULL)"

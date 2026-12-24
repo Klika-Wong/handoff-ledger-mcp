@@ -132,14 +132,19 @@ def enqueue(db, topic, author, revision, depth):
         (revision, depth, topic, author.split(":", 1)[0], depth, time.time(), time.time()))
 
 
+def charge(db, ident, size):
+    """Shared project-local call and character caps. Caller holds the write transaction."""
+    return db.execute("""UPDATE schedules SET used=used+1,spent=spent+?
+            WHERE id=? AND state='active' AND expires>? AND used<calls AND spent+?<=chars""",
+                      (size, ident, time.time(), size)).rowcount == 1
+
+
 def reserve(db, ident, topic, host, size):
     """Serialize the shared cap and route cap before handing off to any provider."""
     if not db.execute("SELECT 1 FROM routes WHERE plan=? AND topic=? AND agent=? AND used<quota",
                       (ident, topic, host)).fetchone():
         return False
-    if not db.execute("""UPDATE schedules SET used=used+1,spent=spent+?
-            WHERE id=? AND state='active' AND expires>? AND used<calls AND spent+?<=chars""",
-                      (size, ident, time.time(), size)).rowcount:
+    if not charge(db, ident, size):
         return False
     if not db.execute("""UPDATE routes SET used=used+1 WHERE plan=? AND topic=?
             AND agent=? AND used<quota""", (ident, topic, host)).rowcount:

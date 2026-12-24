@@ -278,3 +278,5 @@ hl direction ttl-fix --plan ttl.py --plan test.py
 ## 本地订阅与模型唤醒
 
 [查看订阅与多任务调度指南](docs/peers.zh-CN.md)。默认不调用模型。可按话题授权共享上下文、限制并发和调用次数，通过守护进程恢复已暂存的结果。
+
+[查看自主协作指南](docs/team.zh-CN.md)。使用 `hl team` 从目标与预算开始拆分、协商认领、交换证据并处理分歧。

@@ -6,7 +6,7 @@ from pathlib import Path
 
 from pydantic import StrictInt
 
-from . import catchup, integrity, peers
+from . import catchup, integrity, peers, team
 from .agent_memory import binding, client_store, pool_directories
 from .brief import read_brief
 from .context_archive import ContextArchive
@@ -108,7 +108,7 @@ def build_server(
                 raise tool_error_cls(str(exc)) from None
 
         # Only pure lookups. Resume and context reads can append audit records.
-        if fn.__name__ in {"handoff_status", "task_get", "context_plan"}:
+        if fn.__name__ in {"handoff_status", "task_get", "context_plan", "team_read"}:
             from mcp.types import ToolAnnotations
 
             hints = ToolAnnotations(readOnlyHint=True, destructiveHint=False)
@@ -152,8 +152,20 @@ def build_server(
                 "strict": "opt-in (enqueue -> task_claim -> task_submit SHA-256 -> review)",
             },
             peers=peers.presence(exchange),
+            teams=team.recent(exchange),
             acceptance="controller_only",
         )
+
+    @register_tool
+    def team_read(run_id: str, revision: StrictInt | None = None) -> dict:
+        """Read a project team board and evidence. Use revision for a published round's original answers."""
+        return team.read(exchange, run_id, agent, revision)
+
+    if agent in ("codex", "antigravity") and not instance:
+        @register_tool
+        def team_submit(run_id: str, revision: StrictInt, answer: dict) -> dict:
+            """Contribute only the bound actor's requested manual turn from team_read. Never starts hosts."""
+            return team.submit(exchange, run_id, agent, revision, answer)
 
     @register_tool
     def project_brief(question: str = "", remaining_chars: int | None = None) -> dict:

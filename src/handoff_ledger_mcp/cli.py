@@ -308,6 +308,17 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("doctor", help="Check local prerequisites and test two MCP processes in a disposable Git project")
     sub.add_parser("discover", help="List installed host models and active project listeners")
+    group = sub.add_parser("team", help="Start a bounded project from a goal and a budget")
+    group.add_argument("--goal", required=True)
+    group.add_argument("--calls", required=True, type=int)
+    group.add_argument("--chars", type=int, default=300000)
+    group.add_argument("--codex-model", default="gpt-6-astra")
+    group.add_argument("--antigravity-model", default="gemini-4-neon-high")
+    group.add_argument("--manual", action="store_true", help="Use bound MCP clients without launching hosts")
+    group.add_argument("--resume", help="Existing automatic run with identical inputs")
+    inspect = sub.add_parser("team-status", help="View team claims, artifacts, reviews and remaining budget")
+    inspect.add_argument("--run", required=True)
+    inspect.add_argument("--revision", type=int)
     p_watch = sub.add_parser("watch", help="Stream local topic notifications without model calls")
     p_watch.add_argument("--topic", required=True)
     p_watch.add_argument("--since-revision", type=int, default=0)
@@ -566,6 +577,25 @@ def main(argv: list[str] | None = None) -> int:
             }
             print(json.dumps(result, ensure_ascii=False, indent=2))
             return 0
+
+        if args.command in ("team", "team-status"):
+            from . import team
+            if args.command == "team-status":
+                print(json.dumps(team.read(exchange, args.run, revision=args.revision), ensure_ascii=False))
+                return 0
+            models = dict(codex=args.codex_model, antigravity=args.antigravity_model)
+            if args.manual and args.resume:
+                raise ValueError("manual teams continue via MCP")
+            inputs = (args.goal, args.calls, args.chars, models)
+            ident = args.resume or team.create(exchange, *inputs, manual=args.manual)
+            def report(item):
+                print(json.dumps(item, ensure_ascii=False), flush=True)
+            report(dict(run=ident))
+            if args.manual:
+                return 0
+            result = team.run(exchange, ident, *inputs, emit=report)
+            report(result)
+            return 0 if result["board"]["phase"] == "peer_reviewed" else 3
 
         if args.command == "watch":
             from .peers import watch
