@@ -209,7 +209,7 @@ class Listener:
 
     def step(self, respond, *, prepare=None):
         from .exchange import validated
-        from .peer_context import context, digest, encoded
+        from .peer_context import HISTORY_KEYS, context, digest, encoded
         row = self._claim()
         if not row:
             return None
@@ -229,7 +229,7 @@ class Listener:
                 if extra:
                     packet["context"] = extra
                 data = validated(encoded(packet), 150000)
-                memory_hash = digest({k: v for k, v in extra.items() if k not in ("history", "omitted_history")})
+                memory_hash = digest({k: v for k, v in extra.items() if k not in HISTORY_KEYS})
                 if prepare:
                     respond = prepare()
                 acquired = self._reserve(revision, len(data), memory_hash)
