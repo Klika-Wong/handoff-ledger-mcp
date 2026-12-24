@@ -211,6 +211,40 @@ class TestUnchangedExcerpt(unittest.TestCase):
         self.assertIn("RATE = 0.05", read2["text"])
         self.assertNotEqual(read2["excerpt_sha256"], read1["excerpt_sha256"])
 
+    def test_unchanged_window_receipt_supports_findings_with_ownership_and_freshness(self):
+        tid, src, brief_sha = self._plan()
+        args = dict(
+            task_id=tid,
+            source=src["path"],
+            source_sha256=src["sha256"],
+            brief_sha256=brief_sha,
+            window_options=dict(cursor=0, size=500),
+            reader="codex",
+        )
+        first = self.ex.context_read(**args)
+        # A fresh connection can validate held text without resending it.
+        reopened = Exchange(self.root)
+        repeat = reopened.context_read(**args, held_excerpt_sha256=first["excerpt_sha256"])
+        self.assertTrue(repeat["unchanged"])
+        self.assertNotIn("text", repeat)
+        self.assertNotEqual(repeat["read_id"], first["read_id"])
+        self.assertEqual(reopened.context_history(tid)["loaded"][0]["bytes"], 0)
+
+        with self.assertRaises(ValueError):
+            reopened.context_share(tid, repeat["read_id"], "Rate checked", reader="other")
+        shared = reopened.context_share(tid, repeat["read_id"], "Rate checked", reader="codex")
+        self.assertTrue(shared["shared"])
+        finding = reopened.context_plan(tid)["evidence"][0]
+        self.assertEqual(finding["read_id"], repeat["read_id"])
+        self.assertEqual((finding["start"], finding["end"]), (first["start"], first["end"]))
+        self.assertEqual(finding["author"], "codex")
+        self.assertNotIn("text", finding)
+
+        self.source.write_text(f"def calc():\n    {self.line_v2}\n{self.body_tail}\n", encoding="utf-8")
+        with self.assertRaises(ValueError):
+            reopened.context_share(tid, repeat["read_id"], "Still checked", reader="codex")
+        self.assertEqual(reopened.context_plan(tid)["evidence"], [])
+
     def test_revoked_access_and_ended_task_fail_closed_with_held_digest(self):
         tid, src, brief_sha = self._plan()
         read1 = self.ex.context_read(
@@ -315,6 +349,13 @@ class TestUnchangedExcerpt(unittest.TestCase):
         self.assertFalse(second["full_excerpt_delivered"])
         self.assertNotIn("text", second)
 
+        shared = call(
+            "context_share",
+            dict(task_id=tid, read_id=second["read_id"], finding="Rate checked from held text"),
+        )
+        self.assertTrue(shared["shared"])
+        self.assertEqual(self.ex.context_plan(tid)["evidence"][0]["read_id"], second["read_id"])
+
         full1 = call(
             "context_read",
             dict(
@@ -356,6 +397,14 @@ class TestUnchangedExcerpt(unittest.TestCase):
             by_step["1_initial_window_read"]["returned_bytes"],
         )
         self.assertTrue(by_step["6_after_same_length_edit_refreshed_plan"]["full_excerpt_delivered"])
+        self.assertEqual(len(by_step), 8)
+        for name in ("6_stale_source_reference_rejected", "7_revoked_route_rejected"):
+            self.assertTrue(by_step[name]["rejected"])
+            self.assertEqual(by_step[name]["returned_bytes"], 0)
+            self.assertFalse(by_step[name]["full_excerpt_delivered"])
+        self.assertEqual(
+            report["total_returned_bytes"], sum(s["returned_bytes"] for s in report["steps"])
+        )
         self.assertEqual(report["total_full_excerpts_delivered"], 5)
 
 

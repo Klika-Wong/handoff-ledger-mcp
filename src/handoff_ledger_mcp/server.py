@@ -334,8 +334,9 @@ def build_server(
     ) -> dict:
         """Read 1..1200 characters of a planned formal source. Use next or next_match as cursor, lines are one-based.
 
-        Optionally pass held_excerpt_sha256 from a prior read to receive a compact unchanged
-        receipt when source, range, task and scope still match. Omit it to always receive text.
+        Only pass held_excerpt_sha256 from a prior read if you still hold that exact text.
+        Receive a compact unchanged receipt when source, range, task and scope still match.
+        Omit it to always receive text. A nonempty held window's new read_id is shareable.
         """
         return exchange.context_read(
             task_id, source, source_sha256, brief_sha256,
@@ -365,9 +366,9 @@ def build_server(
         """Read a source returned by context_plan and log the access.
 
         Pass its task ID, source path and both hashes unchanged. Optionally pass
-        held_excerpt_sha256 from a prior read to skip resending unchanged text; omit it
-        to always receive the full source. If the source or brief changed, refresh the
-        plan before reading again.
+        held_excerpt_sha256 from a prior read only if you still hold that exact text,
+        to skip resending it when unchanged. Omit it to always receive the full source.
+        If the source or brief changed, refresh the plan before reading again.
         """
         return exchange.context_read(
             task_id,

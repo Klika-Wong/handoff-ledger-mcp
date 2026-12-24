@@ -3,8 +3,9 @@
 Run from the repository root:
     python examples/unchanged_excerpt_demo.py
 
-Measures only MCP/ledger response bytes and full excerpts delivered per step.
-Client-side workspace setup and edits are outside the measurement.
+Measures compact JSON ledger return values and full excerpts delivered per step.
+Rejected Python calls return no payload (0 bytes); exception text and MCP framing
+are not measured. Client-side file reads, workspace setup and edits are excluded.
 """
 from __future__ import annotations
 
@@ -19,11 +20,24 @@ from handoff_ledger_mcp.exchange import Exchange
 def _measure_step(name: str, result: dict) -> dict:
     return {
         "step": name,
+        "rejected": False,
         "unchanged": result["unchanged"],
         "full_excerpt_delivered": result["full_excerpt_delivered"],
         "text_bytes": result["bytes"],
         "excerpt_bytes": result["excerpt_bytes"],
         "returned_bytes": result["returned_bytes"],
+    }
+
+
+def _rejected_step(name: str) -> dict:
+    return {
+        "step": name,
+        "rejected": True,
+        "unchanged": False,
+        "full_excerpt_delivered": False,
+        "text_bytes": 0,
+        "excerpt_bytes": 0,
+        "returned_bytes": 0,
     }
 
 
@@ -75,6 +89,7 @@ def run_demo() -> dict:
             window_options=dict(cursor=0, size=900),
             reader="agent:demo",
         )
+        assert r1["full_excerpt_delivered"] and "TAX_RATE = 0.07" in r1["text"]
         steps.append(_measure_step("1_initial_window_read", r1))
         held = r1["excerpt_sha256"]
 
@@ -88,6 +103,8 @@ def run_demo() -> dict:
             reader="agent:demo",
             held_excerpt_sha256=held,
         )
+        assert r2["unchanged"] and "text" not in r2
+        assert r2["returned_bytes"] < r1["returned_bytes"]
         steps.append(_measure_step("2_repeat_same_window_with_held_digest", r2))
 
         # 3. Different range with old digest: delivers full excerpt for the new range.
@@ -100,6 +117,7 @@ def run_demo() -> dict:
             reader="agent:demo",
             held_excerpt_sha256=held,
         )
+        assert r3["full_excerpt_delivered"] and r3["start"] == 200
         steps.append(_measure_step("3_different_range_same_file", r3))
 
         # 4. Client with no retained text omits held_excerpt_sha256: full excerpt delivered.
@@ -111,6 +129,7 @@ def run_demo() -> dict:
             window_options=dict(cursor=0, size=900),
             reader="agent:demo",
         )
+        assert r4["full_excerpt_delivered"] and r4["text"] == r1["text"]
         steps.append(_measure_step("4_client_without_retained_text", r4))
 
         # 5. Second task with task A's digest: cannot reuse across tasks, delivers full excerpt.
@@ -125,6 +144,7 @@ def run_demo() -> dict:
             reader="agent:demo",
             held_excerpt_sha256=held,
         )
+        assert r5["full_excerpt_delivered"] and r5["text"] == r1["text"]
         steps.append(_measure_step("5_second_task_isolated", r5))
 
         # 6. Same-length 1-line edit: stale source hash fails closed; fresh plan + old held digest delivers new body.
@@ -145,6 +165,9 @@ def run_demo() -> dict:
             )
         except ContextRouteError:
             stale_rejected = True
+            steps.append(_rejected_step("6_stale_source_reference_rejected"))
+        else:
+            raise AssertionError("stale source reference was accepted")
 
         plan_a2 = ex.context_plan(task_a)
         src_a2 = plan_a2["sources"][0]
@@ -157,6 +180,7 @@ def run_demo() -> dict:
             reader="agent:demo",
             held_excerpt_sha256=held,
         )
+        assert r6["full_excerpt_delivered"] and "TAX_RATE = 0.09" in r6["text"]
         steps.append(_measure_step("6_after_same_length_edit_refreshed_plan", r6))
 
         # 7. Revoked route: removing source from brief rejects even with valid held digest.
@@ -174,8 +198,15 @@ def run_demo() -> dict:
             )
         except ContextRouteError:
             revoked_rejected = True
+            steps.append(_rejected_step("7_revoked_route_rejected"))
+        else:
+            raise AssertionError("revoked route was accepted")
 
         return {
+            "measurement": (
+                "Compact UTF-8 JSON ledger return values only; rejected Python calls return "
+                "0 payload bytes. Excludes exception text, MCP framing and client-side file reads."
+            ),
             "steps": steps,
             "stale_hash_rejected": stale_rejected,
             "revoked_route_rejected": revoked_rejected,

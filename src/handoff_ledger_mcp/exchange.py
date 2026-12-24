@@ -883,7 +883,9 @@ class Exchange:
                     datetime.now(timezone.utc).isoformat(),
                 ),
             )
-            if reader and window_options is not None and result.get("text"):
+            # A validated held excerpt still has a shareable window receipt.
+            # Register its metadata even when the response omits the body.
+            if reader and window_options is not None and excerpt_text:
                 task_evidence.remember_window(db, item, read_id, reader, result)
         response = dict(result, task_id=task_id, read_id=read_id)
         response["returned_bytes"] = task_evidence.serialized_bytes(response)
