@@ -330,11 +330,17 @@ def build_server(
     def context_window(
         task_id: str, source: str, source_sha256: str, brief_sha256: str,
         query: str = "", cursor: int = 0, size: int = 600,
+        held_excerpt_sha256: str | None = None,
     ) -> dict:
-        """Read 1..1200 characters of a planned formal source. Use next or next_match as cursor, lines are one-based."""
+        """Read 1..1200 characters of a planned formal source. Use next or next_match as cursor, lines are one-based.
+
+        Optionally pass held_excerpt_sha256 from a prior read to receive a compact unchanged
+        receipt when source, range, task and scope still match. Omit it to always receive text.
+        """
         return exchange.context_read(
             task_id, source, source_sha256, brief_sha256,
             window_options=dict(query=query, cursor=cursor, size=size), reader=client,
+            held_excerpt_sha256=held_excerpt_sha256,
         )
 
     if client:
@@ -354,13 +360,22 @@ def build_server(
         source: str,
         source_sha256: str,
         brief_sha256: str,
+        held_excerpt_sha256: str | None = None,
     ) -> dict:
         """Read a source returned by context_plan and log the access.
 
-        Pass its task ID, source path and both hashes unchanged. If the source
-        or brief changed, refresh the plan before reading again.
+        Pass its task ID, source path and both hashes unchanged. Optionally pass
+        held_excerpt_sha256 from a prior read to skip resending unchanged text; omit it
+        to always receive the full source. If the source or brief changed, refresh the
+        plan before reading again.
         """
-        return exchange.context_read(task_id, source, source_sha256, brief_sha256)
+        return exchange.context_read(
+            task_id,
+            source,
+            source_sha256,
+            brief_sha256,
+            held_excerpt_sha256=held_excerpt_sha256,
+        )
 
     @register_tool
     def memory_search(query: str = "", stage: str = "active", limit: int = 20,
