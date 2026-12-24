@@ -50,3 +50,23 @@ class TestSystemPaths(unittest.TestCase):
             MemoryFlow(path)
         with self.assertRaisesRegex(PoolImportError, "symlinks"):
             _validated_pool_root(path)
+
+    def test_vanishing_sqlite_journal_sidecar_does_not_fail_storage_checks(self):
+        import os
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            ex = Exchange(root)
+            mf = MemoryFlow(root)
+            real_lstat = os.lstat
+
+            def vanishing_journal(path, *args, **kwargs):
+                if str(path).endswith("-journal"):
+                    raise FileNotFoundError(str(path))
+                return real_lstat(path, *args, **kwargs)
+
+            with patch("handoff_ledger_mcp.exchange.os.lstat", side_effect=vanishing_journal), \
+                    patch("handoff_ledger_mcp.memory_flow.os.lstat", side_effect=vanishing_journal):
+                ex._paths()
+                self.assertEqual(ex.list_handoffs(), [])
+                mf.indexed_counts()

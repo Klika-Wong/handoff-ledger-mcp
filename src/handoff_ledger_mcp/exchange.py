@@ -9,9 +9,11 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import sqlite3
+import stat
 import uuid
 
 from . import checkpoints, directions, git_state, integrity, peers, receipts, task_evidence
@@ -162,7 +164,13 @@ class Exchange:
         ):
             if is_link(path):
                 raise ConnectorError("linked storage refused")
-            if path.exists() and path.is_file() and path.stat().st_nlink != 1:
+            try:
+                info = os.lstat(path)
+            except FileNotFoundError:
+                continue
+            if stat.S_ISLNK(info.st_mode):
+                raise ConnectorError("linked storage refused")
+            if stat.S_ISREG(info.st_mode) and info.st_nlink != 1:
                 raise ConnectorError("hardlinked storage refused")
 
     @contextmanager
