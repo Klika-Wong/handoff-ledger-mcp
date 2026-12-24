@@ -1107,11 +1107,7 @@ class MemoryFlow:
         payload = {"readers": cursors} if self._cursors_wrapped else cursors
         self._write_json(self.cursors_path, payload)
 
-    @_serialized
-    def feed(self, reader_id, advance=True, *, ack_seq=None, scope=None):
-        reader = str(reader_id).strip()
-        if not reader:
-            raise MemoryFlowError("reader_id must not be empty")
+    def _scoped_events(self, scope):
         events = self._load_events()
         if scope is not None:
             # Review events may carry the default scope. The original entry owns the stream.
@@ -1120,6 +1116,20 @@ class MemoryFlow:
                 if event.get("entry_id"):
                     owners.setdefault(event["entry_id"], event.get("scope") or "project")
             events = [event for event in events if owners.get(event.get("entry_id"), "project") == scope]
+        return events
+
+    @_serialized
+    def events_after(self, scope, seq):
+        """Metadata only. Do not advance another consumer's cursor."""
+        events = [event for event in self._scoped_events(scope) if event["seq"] > seq]
+        return [dict(seq=e["seq"], entry_id=e["entry_id"], kind=e["type"]) for e in events[:50]]
+
+    @_serialized
+    def feed(self, reader_id, advance=True, *, ack_seq=None, scope=None):
+        reader = str(reader_id).strip()
+        if not reader:
+            raise MemoryFlowError("reader_id must not be empty")
+        events = self._scoped_events(scope)
         cursors = self._load_cursors()
         current = cursors.get(reader)
         previous = 0

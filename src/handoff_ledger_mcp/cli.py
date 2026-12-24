@@ -307,6 +307,20 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
 
     sub.add_parser("doctor", help="Check local prerequisites and test two MCP processes in a disposable Git project")
+    sub.add_parser("discover", help="List installed host models and active project listeners")
+    p_watch = sub.add_parser("watch", help="Stream local topic notifications without model calls")
+    p_watch.add_argument("--topic", required=True)
+    p_watch.add_argument("--since-revision", type=int, default=0)
+    p_watch.add_argument("--after-seq", type=int, default=0)
+    p_watch.add_argument("--idle", type=int, default=60, help="Exit after this many quiet seconds")
+    p_listen = sub.add_parser("listen", help="Opt in to sending one topic to a local model CLI")
+    p_listen.add_argument("--topic", required=True)
+    p_listen.add_argument("--host", choices=("codex", "antigravity"), required=True)
+    p_listen.add_argument("--model", required=True)
+    p_listen.add_argument("--brief", required=True, help="Fixed operator instructions, never read from the task")
+    p_listen.add_argument("--limit", type=int, default=1, help="Maximum successful replies, stop on error")
+    p_listen.add_argument("--idle", type=int, default=60, help="Seconds to wait between notifications")
+    p_listen.add_argument("--follow-up", action="store_true", help="Also review first-hop replies once")
     p_serve = sub.add_parser("serve", help="Run the stdio MCP server for an AI coding client")
     p_serve.add_argument(
         "--agent",
@@ -541,7 +555,30 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(result, ensure_ascii=False, indent=2))
             return 0
 
-        if args.command == "status":
+        if args.command == "watch":
+            from .peers import watch
+
+            for item in watch(exchange, args.topic, args.since_revision, args.after_seq, args.idle):
+                print(json.dumps(item, ensure_ascii=False), flush=True)
+            return 0
+
+        if args.command in ("listen", "discover"):
+            from . import hosts, peers
+
+            if args.command == "discover":
+                result = dict(hosts=[hosts.catalog(exchange.project, name)
+                                     for name in ("codex", "antigravity")],
+                              **peers.presence(exchange))
+            else:
+                respond = hosts.responder(exchange.project, args.host, args.model, args.brief)
+                with peers.Listener(exchange, args.topic, args.host, args.model,
+                                    follow_up=args.follow_up, ttl=240) as worker:
+                    def emit(item):
+                        print(json.dumps(item, ensure_ascii=False), flush=True)
+                    emit(dict(listening=args.topic, host=args.host, model=args.model))
+                    worker.run(respond, limit=args.limit, idle=args.idle, emit=emit)
+                return 0
+        elif args.command == "status":
             result = dict(
                 project=str(exchange.project),
                 handoffs=exchange.list_handoffs(),

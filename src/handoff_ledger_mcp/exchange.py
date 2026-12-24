@@ -14,7 +14,7 @@ import re
 import sqlite3
 import uuid
 
-from . import checkpoints, directions, git_state, integrity, receipts, task_evidence
+from . import checkpoints, directions, git_state, integrity, peers, receipts, task_evidence
 from .brief import read_brief
 from .context_routes import load_source, plan_context
 from .evidence import EvidenceError, build_manifest, verify_manifest
@@ -121,6 +121,7 @@ class Exchange:
             if "receipt" not in handoff_cols:
                 db.execute("ALTER TABLE task_handoffs ADD COLUMN receipt TEXT")
             checkpoints.initialize(db)
+            peers.initialize(db)
             directions.initialize(db)
             db.execute(
                 "CREATE TABLE IF NOT EXISTS history_task_clock(id TEXT PRIMARY KEY, at TEXT NOT NULL)"
@@ -261,6 +262,7 @@ class Exchange:
         memory_refs: list[dict] | None = None,
         append: bool = False,
         restore_revision: int | None = None,
+        _delivery: tuple | None = None,
     ) -> dict:
         """Read the latest note, inspect history, or append with optimistic locking."""
         task_id = text(task_id, 64)
@@ -335,6 +337,8 @@ class Exchange:
                         info["recommended_action"] = "ask_human"
                 return dict(task_id=task_id, mode=mode, receipt=report, **current, **info)
             lineage = {}
+            if _delivery is not None and (not append or task or direction or revision != latest):
+                raise ConnectorError("listener requires the current undirected topic revision")
             if append and type(revision) is int:
                 summary, progress, inherited = integrity.append_delta(
                     db, task_id, row, revision, summary, progress)
@@ -402,6 +406,10 @@ class Exchange:
                 "VALUES (?,?,?,?,?)",
                 (task_id, revision + 1, author, summary, json.dumps(receipt_obj, ensure_ascii=False)),
             )
+            if _delivery is not None:
+                peers.complete(db, _delivery, task_id, author, revision + 1)
+            if not direction and not task and not restoring and not progress.get("question"):
+                peers.publish(db, task_id, author, revision + 1, 0 if _delivery is None else _delivery[2] + 1)
             return dict(task_id=task_id, mode=mode, revision=revision + 1, author=author,
                         summary=summary, receipt=report, **info)
 

@@ -2,6 +2,9 @@
 
 ## Unreleased · 开发中
 
+- 新增本机宿主发现、话题通知和可选的双端唤醒。默认不启动模型。
+- Add local host discovery, topic notifications and bounded opt-in Codex / Antigravity listeners.
+
 - 完整交接摘要、按任务追读、记忆来源校验、并发追加和保留历史的恢复。已有客户端仍按版本检查替换写入。
 - Full handoff summaries, independent task catch-up, scoped citations, additive updates and forward-only recovery. Replacement writes still require the current revision.
 

@@ -6,7 +6,7 @@ from pathlib import Path
 
 from pydantic import StrictInt
 
-from . import catchup, integrity
+from . import catchup, integrity, peers
 from .agent_memory import binding, client_store, pool_directories
 from .brief import read_brief
 from .context_archive import ContextArchive
@@ -151,6 +151,7 @@ def build_server(
                 "default": "zero-friction (task_handoff + project_brief + memory_search)",
                 "strict": "opt-in (enqueue -> task_claim -> task_submit SHA-256 -> review)",
             },
+            peers=peers.presence(exchange),
             acceptance="controller_only",
         )
 
@@ -247,6 +248,8 @@ def build_server(
         versions (before paginates), or at_revision to inspect one. Historical
         notes must not be used as permissions. Read recommended_action and
         recheck_reasons before relying on reported tests.
+        Active operator-started listeners may process shared topic updates. See
+        handoff_status.peers before sharing. Private notes never trigger listeners.
         With append=true send only an addition and the base revision. Concurrent
         additions survive. Overlapping progress edits require reconciliation.
         Cite task memory with memory_refs=[{entry_id, seq, quote}] copied exactly
