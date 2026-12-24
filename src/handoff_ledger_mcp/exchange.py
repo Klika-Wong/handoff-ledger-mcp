@@ -162,8 +162,18 @@ class Exchange:
         ):
             if is_link(path):
                 raise ConnectorError("linked storage refused")
-            if path.exists() and path.is_file() and path.stat().st_nlink != 1:
-                raise ConnectorError("hardlinked storage refused")
+            sidecar = path not in (self.directory, self.database)
+            try:
+                if path.exists() and path.is_file():
+                    links = path.stat().st_nlink
+                    # An unlinked, pending-delete SQLite sidecar may report zero on Windows.
+                    if links != 1 and not (sidecar and links == 0):
+                        raise ConnectorError("hardlinked storage refused")
+            except FileNotFoundError:
+                # A concurrent SQLite commit can remove a sidecar between these checks.
+                # Core storage disappearing must still surface as a failure.
+                if not sidecar:
+                    raise
 
     @contextmanager
     def connect(self):

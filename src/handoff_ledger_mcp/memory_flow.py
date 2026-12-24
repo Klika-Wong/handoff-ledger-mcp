@@ -242,8 +242,16 @@ def _writer_lock(store):
     for suffix in ("", "-journal", "-wal", "-shm"):
         path = Path(str(lock) + suffix)
         _unlinked(path)
-        if path.exists() and path.stat().st_nlink > 1:
-            raise MemoryFlowError("linked memory lock")
+        try:
+            if path.exists():
+                links = path.stat().st_nlink
+                # Zero links are valid only for pending-delete SQLite sidecars.
+                if links != 1 and not (suffix and links == 0):
+                    raise MemoryFlowError("linked memory lock")
+        except FileNotFoundError:
+            # Commits remove sidecars; the core writer lock must not disappear.
+            if not suffix:
+                raise
     with closing(sqlite3.connect(lock, timeout=30)) as db, db:
         db.execute("BEGIN IMMEDIATE")
         yield

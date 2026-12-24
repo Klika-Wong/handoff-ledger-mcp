@@ -66,15 +66,19 @@ class ArtifactVerification(unittest.TestCase):
         processes = []
 
         def spawn(stream, cwd):
+            # CPython 3.10 on Windows rejects an empty CreateProcess environment
+            # (WinError 87). Match the real worker's minimal allowlist, not the host env.
+            env = {key: os.environ[key] for key in ("SystemRoot", "WINDIR") if key in os.environ}
             proc = subprocess.Popen([sys.executable, "-I", "-S", "-c", code], stdin=stream,
                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                    cwd=cwd, env={}, close_fds=True)
+                                    cwd=cwd, env=env, close_fds=True)
             processes.append(proc)
             started.set()
             return proc
 
         with patch.object(verifier, "_spawn", side_effect=spawn):
             yield started, processes
+        self.assertTrue(processes, "fault fixture must start a real child process")
         self.assertTrue(all(proc.poll() is not None for proc in processes))
 
     def cli(self, *args, code=0):
