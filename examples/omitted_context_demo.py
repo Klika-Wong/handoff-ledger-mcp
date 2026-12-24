@@ -17,6 +17,7 @@ from handoff_ledger_mcp.peer_context import (
     OmittedContextReader,
     context,
     digest,
+    encoded,
 )
 
 
@@ -70,8 +71,9 @@ def main() -> dict:
             "checkout",
             mode="task",
             expected_revision=current_rev,
-            max_total_chars=6000,
+            max_total_chars=30000,
             expected_context_hash=ctx_hash,
+            initial_input_chars=len(encoded(packet)),
         )
 
         mem_ref = packet["omitted_memory_refs"][0]

@@ -6,9 +6,11 @@ input character limit.
 """
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
 import hashlib
 import json
 import re
+from threading import Lock
 
 from . import checkpoints
 from .integrity import task_scope
@@ -26,7 +28,9 @@ MAX_OMITTED_REFS = 100
 DEFAULT_READ_SIZE = 1200
 MAX_READ_SIZE = 4000
 MAX_TOTAL_INPUT_CHARS = 150000
-HISTORY_KEYS = frozenset({"history", "omitted_history", "omitted_history_refs"})
+HISTORY_KEYS = frozenset({
+    "history", "omitted_history", "omitted_history_refs", "omitted_history_refs_truncated",
+})
 _VALID_MODES = frozenset({"head", "task", "shared"})
 _HISTORY_REF_RE = re.compile(r"\Ahistory:([1-9][0-9]*)\Z")
 
@@ -53,6 +57,12 @@ def _memory_ref(row, scope: str, reason: str, *, source_type: str = "task_memory
     }
 
 
+def _history_record(row) -> dict:
+    """The same public historical fields used in automatic packets and reads."""
+    return dict(revision=row["revision"], author=row["author"], summary=row["summary"],
+                progress=checkpoints.metadata(row["receipt"]).get("progress", {}))
+
+
 def _history_ref(row, scope: str, reason: str) -> dict:
     return {
         "ref": f"history:{row['revision']}",
@@ -60,7 +70,8 @@ def _history_ref(row, scope: str, reason: str) -> dict:
         "scope": scope,
         "revision": row["revision"],
         "author": row["author"],
-        "chars": len(row["summary"]),
+        "chars": len(encoded(_history_record(row))),
+        "text_format": "handoff_json",
         "reason": reason,
     }
 
@@ -97,22 +108,22 @@ def memory_block(rows, topic, mode):
 
     clipped_pins = clip_entries(pins, PROJECT_PIN_CHAR_LIMIT, limit=PROJECT_PIN_ITEM_LIMIT)
     omitted_project_refs = []
+    omitted_project_count = 0
     if mode == "shared" and pins:
         by_id = {item["id"]: item for item in clipped_pins}
         alias_ids = {aid for item in clipped_pins for aid in item.get("also_ids", ())}
         for row in pins:
-            if len(omitted_project_refs) >= MAX_OMITTED_REFS:
-                break
             kept = by_id.get(row["id"])
-            if kept is not None:
-                if kept.get("truncated"):
-                    omitted_project_refs.append(
-                        _memory_ref(row, "project", "truncated_project_pin",
-                                    source_type="project_pin", prefix="pin")
-                    )
-            elif row["id"] not in alias_ids:
+            if kept is not None and kept.get("truncated"):
+                reason = "truncated_project_pin"
+            elif kept is None and row["id"] not in alias_ids:
+                reason = "exceeds_project_pin_limit"
+            else:
+                continue
+            omitted_project_count += 1
+            if len(omitted_project_refs) < MAX_OMITTED_REFS:
                 omitted_project_refs.append(
-                    _memory_ref(row, "project", "exceeds_project_pin_limit",
+                    _memory_ref(row, "project", reason,
                                 source_type="project_pin", prefix="pin")
                 )
 
@@ -120,9 +131,11 @@ def memory_block(rows, topic, mode):
         memory=items,
         omitted_memory=len(selected) - len(items),
         omitted_memory_refs=omitted_memory_refs,
+        omitted_memory_refs_truncated=len(selected) - len(items) - len(omitted_memory_refs),
         project=clipped_pins,
         project_sources=len(pins),
         omitted_project_refs=omitted_project_refs,
+        omitted_project_refs_truncated=omitted_project_count - len(omitted_project_refs),
     )
 
 
@@ -156,9 +169,7 @@ def context(ex, topic, revision, mode):
                 WHERE task_id=? AND revision<? ORDER BY revision DESC LIMIT ?""",
                 (topic, revision, HISTORY_ITEM_LIMIT)))
         for row in recent_rows:
-            meta = checkpoints.metadata(row["receipt"])
-            original = dict(revision=row["revision"], author=row["author"], summary=row["summary"],
-                            progress=meta.get("progress", {}))
+            original = _history_record(row)
             original_size = len(encoded(original))
             item = compact_handoff(original, topic) if original_size > remaining else original
             size = len(encoded(item))
@@ -173,7 +184,7 @@ def context(ex, topic, revision, mode):
         if count > HISTORY_ITEM_LIMIT and len(omitted_history_refs) < MAX_OMITTED_REFS:
             overflow_limit = MAX_OMITTED_REFS - len(omitted_history_refs)
             oldest_seen = recent_rows[-1]["revision"] if recent_rows else revision
-            for row in db.execute("""SELECT revision,author,summary FROM handoff_history
+            for row in db.execute("""SELECT revision,author,summary,receipt FROM handoff_history
                     WHERE task_id=? AND revision<? ORDER BY revision DESC LIMIT ?""",
                     (topic, oldest_seen, overflow_limit)):
                 omitted_history_refs.append(_history_ref(row, scope, "exceeds_history_item_limit"))
@@ -181,6 +192,9 @@ def context(ex, topic, revision, mode):
         history=list(reversed(history)),
         omitted_history=count - len(history),
         omitted_history_refs=omitted_history_refs,
+        omitted_history_refs_truncated=(count - len(history)
+                                       + sum(bool(item.get("truncated")) for item in history)
+                                       - len(omitted_history_refs)),
         **block,
     )
 
@@ -198,8 +212,15 @@ def _slice_text(full_text: str, *, cursor: int, size: int, query: str) -> dict:
     if query:
         haystack = full_text.casefold()
         needle = query.casefold()
-        pos = haystack.find(needle, cursor)
-        if pos == -1:
+        # Case folding can expand characters (ß -> ss). Public cursors always
+        # address the original text, including next_match and subsequent pages.
+        offsets = None
+        if len(haystack) != total:
+            offsets = [0]
+            for char in full_text:
+                offsets.append(offsets[-1] + len(char.casefold()))
+        folded_pos = haystack.find(needle, offsets[cursor] if offsets else cursor)
+        if folded_pos == -1:
             return {
                 "text": "",
                 "start": cursor,
@@ -210,17 +231,21 @@ def _slice_text(full_text: str, *, cursor: int, size: int, query: str) -> dict:
                 "next_cursor": None,
                 "next_match": None,
             }
+        pos = bisect_right(offsets, folded_pos) - 1 if offsets else folded_pos
+        match_end = bisect_left(offsets, folded_pos + len(needle)) if offsets else pos + len(needle)
         # Center the bounded slice around the match so middle markers require one small read.
-        half = max(0, (size - len(needle)) // 2)
+        half = max(0, (size - (match_end - pos)) // 2)
         start = max(cursor, pos - half)
         if start + size > total:
             start = max(cursor, total - size)
         end = min(total, start + size)
-        if end < pos + len(needle):
+        if end < match_end:
             start = pos
             end = min(total, start + size)
         chunk = full_text[start:end]
-        next_match = haystack.find(needle, pos + max(1, len(needle)))
+        next_match = haystack.find(needle, offsets[match_end] if offsets else match_end)
+        if next_match != -1 and offsets:
+            next_match = bisect_right(offsets, next_match) - 1
         return {
             "text": chunk,
             "start": start,
@@ -261,6 +286,8 @@ def read_omitted(
 ) -> dict:
     """Retrieve one bounded slice of an omitted task memory, project pin, or history item.
 
+    Low-level, single-page primitive for trusted callers. For cumulative accounting
+    use OmittedContextReader; model requests go through Listener's bound reader.
     Enforces operator context mode, exact topic scope (no sibling or private-note
     leakage), active/unwithdrawn status, revision and optional context-hash freshness,
     and a strict serialized total-input character ceiling.
@@ -351,15 +378,16 @@ def read_omitted(
             raise ValueError("history reference must be older than expected_revision")
         with ex.connect() as db:
             row = db.execute(
-                "SELECT revision, author, summary FROM handoff_history WHERE task_id=? AND revision=?",
+                "SELECT revision, author, summary, receipt FROM handoff_history WHERE task_id=? AND revision=?",
                 (topic, hist_rev),
             ).fetchone()
         if not row:
             raise ValueError("history revision not found for topic")
-        full_text = row["summary"]
+        full_text = encoded(_history_record(row))
         envelope = {
             "ref": ref,
             "source_type": "history",
+            "text_format": "handoff_json",
             "topic": topic,
             "scope": scope,
             "mode": mode,
@@ -382,15 +410,15 @@ def read_omitted(
         result["returned_chars"] = 0
         result["remaining_input_chars"] = 0
         payload_chars = len(encoded(result))
-        if payload_chars <= budget:
+        # Include the size fields themselves. Only increase the charge: a digit
+        # boundary in remaining_input_chars can otherwise oscillate by one.
+        while payload_chars <= budget:
             result["returned_chars"] = payload_chars
             result["remaining_input_chars"] = budget - payload_chars
-            # Recheck exact serialized size after filling the two integer fields.
             final_chars = len(encoded(result))
-            if final_chars <= budget:
-                result["returned_chars"] = final_chars
-                result["remaining_input_chars"] = budget - final_chars
+            if final_chars <= payload_chars:
                 return result
+            payload_chars = final_chars
         if not sliced["text"]:
             break
         chunk_size = min(chunk_size - 1, max(0, chunk_size - max(1, payload_chars - budget)))
@@ -409,23 +437,45 @@ class OmittedContextReader:
         expected_revision: int,
         max_total_chars: int = MAX_TOTAL_INPUT_CHARS,
         expected_context_hash: str | None = None,
+        initial_input_chars: int = 0,
     ):
         task_scope(topic)
         if mode not in _VALID_MODES:
             raise ValueError("context mode must be head, task or shared")
+        if mode == "head":
+            raise ValueError("context mode 'head' does not allow omitted context reads")
         if type(max_total_chars) is not int or not 1 <= max_total_chars <= MAX_TOTAL_INPUT_CHARS:
             raise ValueError(f"max_total_chars must be 1..{MAX_TOTAL_INPUT_CHARS}")
+        if type(expected_revision) is not int or expected_revision < 0:
+            raise ValueError("expected_revision must be a non-negative integer")
+        if type(initial_input_chars) is not int or not 0 <= initial_input_chars <= max_total_chars:
+            raise ValueError("initial_input_chars must fit the total input limit")
+        rows = _load_memory_rows(ex)
+        current_hash = digest(memory_block(rows, topic, mode))
+        if expected_context_hash is not None and current_hash != expected_context_hash:
+            raise ValueError("shared context changed (stale context hash)")
         self.exchange = ex
         self.topic = topic
         self.mode = mode
         self.expected_revision = expected_revision
-        self.expected_context_hash = expected_context_hash
+        self.expected_context_hash = current_hash
         self.max_total_chars = max_total_chars
-        self.used_chars = 0
+        self.used_chars = initial_input_chars
+        self._sequences = {r["id"]: r["seq"] for r in rows}
+        self._lock = Lock()
 
     @property
     def remaining_chars(self) -> int:
         return max(0, self.max_total_chars - self.used_chars)
+
+    def charge_input(self, chars: int):
+        """Account for other JSON input, including data repeated on a new turn."""
+        with self._lock:
+            if type(chars) is not int or chars < 0:
+                raise ValueError("input character charge must be a non-negative integer")
+            if chars > self.remaining_chars:
+                raise ValueError("total input limit exceeded")
+            self.used_chars += chars
 
     def read(
         self,
@@ -436,21 +486,31 @@ class OmittedContextReader:
         query: str = "",
         expected_seq: int | None = None,
     ) -> dict:
-        page = read_omitted(
-            self.exchange,
-            self.topic,
-            mode=self.mode,
-            expected_revision=self.expected_revision,
-            ref=ref,
-            cursor=cursor,
-            size=size,
-            query=query,
-            expected_seq=expected_seq,
-            expected_context_hash=self.expected_context_hash,
-            remaining_input_chars=self.remaining_chars,
-        )
-        self.used_chars += page["returned_chars"]
-        return page
+        with self._lock:
+            if expected_seq is not None and (type(expected_seq) is not int or expected_seq < 0):
+                raise ValueError("expected_seq must be a non-negative integer")
+            if isinstance(ref, str) and ref.startswith(("memory:", "pin:")):
+                seq = self._sequences.get(ref.split(":", 1)[1])
+                if seq is None:
+                    raise ValueError("entry absent from reader snapshot")
+                if expected_seq is not None and expected_seq != seq:
+                    raise ValueError("stale entry sequence")
+                expected_seq = seq
+            page = read_omitted(
+                self.exchange,
+                self.topic,
+                mode=self.mode,
+                expected_revision=self.expected_revision,
+                ref=ref,
+                cursor=cursor,
+                size=size,
+                query=query,
+                expected_seq=expected_seq,
+                expected_context_hash=self.expected_context_hash,
+                remaining_input_chars=self.remaining_chars,
+            )
+            self.used_chars += page["returned_chars"]
+            return page
 
 
 # Adapted from the workbench context_policy.py (MIT).

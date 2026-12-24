@@ -27,6 +27,70 @@ Review the [example plan](peers.zh-CN.md#多任务常驻调度) outside the trus
 - Events after approval queue offline. The newest revision wins. A foreground guard restarts a crashed worker up to three times. An external service manager can run `hl supervise` with the same arguments. Restarting the guard reuses the original quota and staged replies. No service or autostart entry is installed. Use revoke to unsubscribe. Transient `listen` grants expire with the lease after a crash.
 - `staged` means a validated reply is durable. Recovery only commits the saved answer. Changes to memory, checkpoint revision or permission fence stale replies. If a process dies before staging, inspect the provider receipt for `uncertain` attempts. No automatic resubmission.
 
+### Read omitted context on demand
+
+In `task` and `shared` mode, packets include `omitted_memory_refs`,
+`omitted_history_refs` and (for shared project pins) `omitted_project_refs`.
+Each reference identifies the source, exact scope, source version and omission
+reason. References cover omitted entries and compacted/truncated content. Each
+reference list is bounded to 100. The integer fields
+`omitted_memory_refs_truncated`, `omitted_history_refs_truncated` and
+`omitted_project_refs_truncated` count additional source references not listed,
+including compacted/truncated sources. A positive count means incomplete reference
+coverage: this listener cannot page the reference list or read unlisted sources.
+History references are relative to the packet's exact topic, never a sibling topic.
+
+Use existing scoped manual reads when references are missing:
+`task_resume(task_id="north", after_seq=0)` pages task memory using
+`task_memory.next_seq`; fetch a clipped record with
+`memory_search(task_id="north", entry_id="...", stage="active")`.
+For history, use `task_handoff(task_id="north", history=true)` with `before`
+for older pages, then `at_revision` for the selected record. These are separate
+manual reads under the client's existing permissions, not extra listener powers.
+Project records use `memory_search` without `task_id` only where project sharing
+is already approved. These APIs do not make every omitted source automatically readable.
+
+The Codex and Antigravity listener adapters accept either the usual
+`{"summary":"..."}` or one bounded request:
+
+```json
+{"read_omitted":{"ref":"memory:<entry-id>","cursor":0,"size":1200,"query":"marker"}}
+```
+
+`size` is 1–4,000 source characters (default 1,200). `query` is an optional
+case-insensitive literal search of up to 200 characters. Memory/pin cursors,
+`next_cursor` and `next_match` use original body character offsets. History refs
+and pages have `text_format="handoff_json"`: the source text is the deterministic
+JSON record containing `revision`, `author`, `summary` and complete `progress`.
+History `chars`, searches and cursors address that JSON text, including JSON
+escapes; pages may split the JSON and can be concatenated in cursor order.
+The next invocation
+receives the original packet plus `omitted_reads`, with source versions and
+bounded excerpts. The listener binds requests to references it actually emitted;
+the model cannot change topic, context mode, revision or budget. `head` does not
+allow these requests. Private stores are never opened.
+
+Each continuation rechecks memory freshness, checkpoint revision, listener lease
+and operator approval before dispatch. Its full serialized packet also passes the
+same validation as the initial packet, including credential/private-key rejection,
+before charging the plan or invoking the host. A rejected continuation does not
+consume another plan call or input charge. Every host invocation consumes one of the
+existing plan `calls` and route `limit`; allow at least two for one read followed
+by an answer. All JSON sent, including repeated packet data and prior pages,
+counts against plan `chars` and a cumulative 150,000-character delivery ceiling.
+Fixed host instructions and output are excluded, as with other listener calls.
+Exhausted budgets, changed/withdrawn sources and revoked approvals stop the
+delivery without publishing a partial reply or automatically retrying it.
+
+For trusted Python integrations, `OmittedContextReader` snapshots source versions
+and maintains a cumulative budget. Pass the already-sent JSON size as
+`initial_input_chars`, and use `charge_input` for other/repeated input. Standalone
+`read_omitted` is only a single-page primitive: its caller must maintain the
+remaining budget and freshness guards. Neither API is an MCP tool or a persistent
+cross-process authorization. Run `python -X utf8 examples/omitted_context_demo.py`
+for synthetic oversized memory/history retrieval; the offline listener tests also
+exercise the production host adapter.
+
 ## Peer projects
 
 Use a trusted disposable project. `hl team --goal "Design a small inventory policy and worked examples" --calls 10 --chars 250000` explicitly sends the goal and this run's shared content to local Codex and Antigravity model clients. Defaults are gpt-6-astra Low and gemini-4-neon-high. Use `--codex-model` and `--antigravity-model` for exact overrides. Only the CLI starts providers. Calls and JSON input characters are capped for the entire project, excluding fixed protocol instructions and output. These limits are not a price estimate. Approvals expire after 24 hours.
