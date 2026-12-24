@@ -10,6 +10,8 @@ Claude Code 做到一半，换 Codex 接手，不用从头再讲一遍。上一�
 
 Handoff Ledger 是一个本地 MCP 服务。多个助手在**同一个 Git 工作目录**里共用任务、项目上下文和验收记录。日常交接写一条摘要，重要改动由你批准范围、检查交付。
 
+开发分支支持[独立追读、并发追加和版本恢复](README.zh-CN.md#两个助手如何独立跟进同一任务)。
+
 [![CI](https://github.com/Klika-Wong/handoff-ledger-mcp/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Klika-Wong/handoff-ledger-mcp/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/handoff-ledger-mcp)](https://pypi.org/project/handoff-ledger-mcp/)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-176B55)](https://github.com/Klika-Wong/handoff-ledger-mcp/blob/main/pyproject.toml)

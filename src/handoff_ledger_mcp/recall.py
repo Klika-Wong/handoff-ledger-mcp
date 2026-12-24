@@ -29,25 +29,26 @@ def _groups(rows):
     return unique, {topic for topic, variants in topics.items() if topic and len(variants) > 1}
 
 
-def proposal_hints(memory, title, body, kind):
+def proposal_hints(memory, title, body, kind, scope="project"):
     """Advisory only. Never mutate or silently overwrite a co-worker's proposal."""
     _, rows = memory.indexed_entries()
-    same = [r for r in rows if r["scope"] == "project" and r["stage"] in ("candidate", "active")
+    same = [r for r in rows if r["scope"] == scope and r["stage"] in ("candidate", "active")
             and not (r["stage"] == "candidate" and r["pool_source"])
             and _topic(r["title"]) == _topic(title)]
     return dict(duplicates=[r["id"] for r in same if r["body"] == body and r["kind"] == kind][:5],
                 possible_conflicts=[r["id"] for r in same if r["body"] != body][:5])
 
 
-def active_rows(memory):
+def active_rows(memory, task_id=None):
     _, rows = memory.indexed_entries()
-    return sorted((r for r in rows if r["scope"] == "project" and r["stage"] == "active"),
+    scopes = {"project"} if task_id is None else {"project", "task:" + task_id}
+    return sorted((r for r in rows if r["scope"] in scopes and r["stage"] == "active"),
                   key=lambda r: (r["pinned"], r["seq"]), reverse=True)
 
 
-def recall(memory, budget, question=""):
+def recall(memory, budget, question="", task_id=None):
     """Use one consistent projection. Keep legacy pins and bound every extra section."""
-    rows = active_rows(memory) if any(memory.events_dir.glob("*.jsonl")) else []
+    rows = active_rows(memory, task_id) if any(memory.events_dir.glob("*.jsonl")) else []
     unique, conflicts = _groups(rows)
     terms = _terms(question[:4096])
 
@@ -68,6 +69,8 @@ def recall(memory, budget, question=""):
     for group in (selected_rules, pins, related[:3] if budget else []):
         fresh = [r for r in group if r["id"] not in by_id]
         for row, item in zip(fresh, clip_entries(fresh, budget)):
+            if row["scope"].startswith("task:"):
+                item.update(task_id=task_id, seq=row["seq"])
             if _topic(row["title"]) in conflicts:
                 item["possible_conflict"] = True
             by_id[row["id"]] = item

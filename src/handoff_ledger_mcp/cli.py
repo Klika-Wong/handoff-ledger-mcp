@@ -609,8 +609,9 @@ def main(argv: list[str] | None = None) -> int:
                 raise ConnectorError("checkpoint JSON exceeds 128000 characters")
             data = json.loads(raw)
             keys = {"summary", "files", "progress", "checks", "expected_fingerprint",
-                    "direction_revision", "proposal"}
-            if not isinstance(data, dict) or set(data) - keys or not isinstance(data.get("summary"), str):
+                    "direction_revision", "proposal", "memory_refs", "append", "restore_revision"}
+            if not isinstance(data, dict) or set(data) - keys or (
+                    not isinstance(data.get("summary"), str) and data.get("restore_revision") is None):
                 raise ConnectorError("expected checkpoint summary and known optional fields")
             result = exchange.task_handoff(args.topic, revision=args.revision, author=args.agent, **data)
         elif args.command == "resume":

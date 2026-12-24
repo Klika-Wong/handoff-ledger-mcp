@@ -7,7 +7,7 @@ SQLite 索引与 FTS5 只是可丢弃的投影，随时可以由 JSONL 100% 重�
 """
 from __future__ import annotations
 
-from contextlib import closing
+from contextlib import closing, contextmanager
 from functools import wraps
 from datetime import datetime, timedelta, timezone
 import hashlib
@@ -236,18 +236,24 @@ def _proc_error(proc):
 # 主类
 # ---------------------------------------------------------------------------
 
+@contextmanager
+def _writer_lock(store):
+    lock = store.root / "writer.sqlite3"
+    for suffix in ("", "-journal", "-wal", "-shm"):
+        path = Path(str(lock) + suffix)
+        _unlinked(path)
+        if path.exists() and path.stat().st_nlink > 1:
+            raise MemoryFlowError("linked memory lock")
+    with closing(sqlite3.connect(lock, timeout=30)) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        yield
+
+
 def _serialized(operation):
     """Give each project one cross-process writer for its event stream and cursors."""
     @wraps(operation)
     def run(store, *args, **kwargs):
-        lock = store.root / "writer.sqlite3"
-        for suffix in ("", "-journal", "-wal", "-shm"):
-            path = Path(str(lock) + suffix)
-            _unlinked(path)
-            if path.exists() and path.stat().st_nlink > 1:
-                raise MemoryFlowError("linked memory lock")
-        with closing(sqlite3.connect(lock, timeout=30)) as db, db:
-            db.execute("BEGIN IMMEDIATE")
+        with _writer_lock(store):
             return operation(store, *args, **kwargs)
     return run
 
@@ -925,6 +931,18 @@ class MemoryFlow:
     def indexed_counts(self):
         return self._index()["counts"]
 
+    @contextmanager
+    def locked_entries(self):
+        """Hold task source versions stable while a checkpoint commits."""
+        with _writer_lock(self):
+            self._index()
+            with closing(sqlite3.connect(self.index_path)) as db:
+                db.row_factory = sqlite3.Row
+                rows = db.execute(
+                    "SELECT * FROM entries WHERE scope LIKE 'task:%' AND stage IN ('active','candidate')"
+                )
+                yield [self._row_to_entry(row) for row in rows]
+
     @_serialized
     def indexed_entries(self, pinned=False):
         report = self._index()
@@ -981,7 +999,7 @@ class MemoryFlow:
         }
 
     @_serialized
-    def query(self, stage=None, q="", limit=50, reference_now=None):
+    def query(self, stage=None, q="", limit=50, reference_now=None, *, scope=None):
         rebuilt = self._index(reference_now)
         stage_value = str(stage).strip() if stage else None
         search = str(q).strip() if q is not None else ""
@@ -1009,6 +1027,9 @@ class MemoryFlow:
                         if stage_value:
                             sql += " AND e.stage = ?"
                             params.append(stage_value)
+                        if scope is not None:
+                            sql += " AND e.scope = ?"
+                            params.append(scope)
                         sql += " ORDER BY e.last_active_at DESC, e.seq DESC"
                         try:
                             rows = connection.execute(sql, params).fetchall()
@@ -1026,6 +1047,9 @@ class MemoryFlow:
                     if stage_value:
                         sql += " AND stage = ?"
                         params.append(stage_value)
+                    if scope is not None:
+                        sql += " AND scope = ?"
+                        params.append(scope)
                     sql += " ORDER BY last_active_at DESC, seq DESC"
                     rows = connection.execute(sql, params).fetchall()
             else:
@@ -1034,6 +1058,9 @@ class MemoryFlow:
                 if stage_value:
                     sql += " WHERE stage = ?"
                     params.append(stage_value)
+                if scope is not None:
+                    sql += (" AND " if stage_value else " WHERE ") + "scope = ?"
+                    params.append(scope)
                 sql += " ORDER BY last_active_at DESC, seq DESC"
                 rows = connection.execute(sql, params).fetchall()
         except sqlite3.Error as exc:
@@ -1081,11 +1108,18 @@ class MemoryFlow:
         self._write_json(self.cursors_path, payload)
 
     @_serialized
-    def feed(self, reader_id, advance=True, *, ack_seq=None):
+    def feed(self, reader_id, advance=True, *, ack_seq=None, scope=None):
         reader = str(reader_id).strip()
         if not reader:
             raise MemoryFlowError("reader_id must not be empty")
         events = self._load_events()
+        if scope is not None:
+            # Review events may carry the default scope. The original entry owns the stream.
+            owners = {}
+            for event in events:
+                if event.get("entry_id"):
+                    owners.setdefault(event["entry_id"], event.get("scope") or "project")
+            events = [event for event in events if owners.get(event.get("entry_id"), "project") == scope]
         cursors = self._load_cursors()
         current = cursors.get(reader)
         previous = 0

@@ -14,7 +14,7 @@ import re
 import sqlite3
 import uuid
 
-from . import checkpoints, directions, git_state, receipts, task_evidence
+from . import checkpoints, directions, git_state, integrity, receipts, task_evidence
 from .brief import read_brief
 from .context_routes import load_source, plan_context
 from .evidence import EvidenceError, build_manifest, verify_manifest
@@ -258,28 +258,40 @@ class Exchange:
         direction_revision: int | None = None,
         proposal: dict | None = None,
         planned_files: list[str] | None = None,
+        memory_refs: list[dict] | None = None,
+        append: bool = False,
+        restore_revision: int | None = None,
     ) -> dict:
         """Read the latest note, inspect history, or append with optimistic locking."""
         task_id = text(task_id, 64)
-        if summary is not None:
+        restoring = restore_revision is not None
+        writing = summary is not None or restoring
+        if type(append) is not bool or (append and (
+                summary is None or checks is not None or expected_fingerprint is not None or proposal is not None)):
+            raise ConnectorError("append requires a summary delta without checks or proposals")
+        if restoring and (type(restore_revision) is not int or restore_revision < 1 or any(
+                v is not None for v in (summary, progress, checks, proposal, expected_fingerprint, memory_refs))):
+            raise ConnectorError("restore_revision requires a prior revision without replacement content")
+        if writing:
             validated(task_id, 64)
             if author:
                 validated(author, 100)
-        if at_revision is not None and (summary is not None or type(at_revision) is not int or at_revision < 1):
+        if at_revision is not None and (writing or type(at_revision) is not int or at_revision < 1):
             raise ConnectorError("at_revision is a positive read-only selector")
-        if planned_files is not None and (summary is not None or at_revision is not None):
+        if planned_files is not None and (writing or at_revision is not None):
             raise ConnectorError("planned_files requires a current read")
-        if summary is None and (proposal is not None or direction_revision is not None):
+        if not writing and (proposal is not None or direction_revision is not None):
             raise ConnectorError("a direction proposal requires a checkpoint")
-        if summary is None and any(v is not None for v in (progress, checks, expected_fingerprint)):
+        if not writing and any(v is not None for v in (progress, checks, expected_fingerprint, memory_refs)):
             raise ConnectorError("writing progress or checks requires a summary")
-        if summary is not None:
-            validated(summary, 4000)
+        if writing:
+            if not restoring:
+                validated(summary, 4000)
             if files is not None and (not isinstance(files, list) or not all(isinstance(x, str) for x in files)):
                 raise ConnectorError("files must be a list of paths")
             progress, checks = checkpoints.normalize(progress, checks, validated)
-        with self.connect() as db:
-            db.execute("BEGIN IMMEDIATE" if summary is not None else "BEGIN")
+        with integrity.snapshot(self, writing, memory_refs) as sources, self.connect() as db:
+            db.execute("BEGIN IMMEDIATE" if writing else "BEGIN")
             task = db.execute("SELECT state FROM tasks WHERE id=?", (task_id,)).fetchone()
             state = task["state"] if task else None
             mode = "strict" if task else "ad-hoc"
@@ -289,7 +301,7 @@ class Exchange:
             ).fetchone()
             latest = row["revision"] if row else 0
             direction = directions.read(db, task_id) if not task else None
-            if summary is None:
+            if not writing:
                 if at_revision is not None:
                     row = db.execute(
                         "SELECT revision, author, summary, receipt FROM handoff_history "
@@ -302,6 +314,7 @@ class Exchange:
                 report = receipts.read(self.project, raw)
                 info = checkpoints.assess(checkpoints.metadata(raw), report, checkpoints.head(self.project),
                                           state, current["revision"] != latest)
+                info.update(integrity.provenance(checkpoints.metadata(raw)))
                 saved_revision = checkpoints.metadata(raw).get("direction_revision")
                 if at_revision is not None:
                     direction = directions.read(db, task_id, saved_revision) if saved_revision else None
@@ -321,12 +334,34 @@ class Exchange:
                     if advice["outside"]:
                         info["recommended_action"] = "ask_human"
                 return dict(task_id=task_id, mode=mode, receipt=report, **current, **info)
+            lineage = {}
+            if append and type(revision) is int:
+                summary, progress, inherited = integrity.append_delta(
+                    db, task_id, row, revision, summary, progress)
+                lineage["appended_from"] = revision
+                revision = latest
+                if memory_refs is not None and not isinstance(memory_refs, list):
+                    raise ConnectorError("memory_refs must be a list")
+                memory_refs = inherited + [r for r in (memory_refs or []) if r not in inherited]
             if type(revision) is not int or revision != latest:
                 raise ConnectorError(
                     f"handoff conflict: expected revision {latest}, got {revision}; "
                     "re-read the latest handoff and merge before updating"
                 )
-            payload = json.dumps([task_id, author, summary, progress, checks, files], ensure_ascii=False)
+            if restoring:
+                if restore_revision >= latest:
+                    raise ConnectorError("only a prior revision can be restored")
+                summary, older = integrity.previous(db, task_id, restore_revision)
+                progress = older.get("progress", {})
+                memory_refs = older.get("memory_refs", [])
+                lineage["restored_from"] = restore_revision
+            if restoring or append:
+                validated(summary, 4000)
+                progress, checks = checkpoints.normalize(progress, None, validated)
+            refs = integrity.validate_sources(task_id, sources, [summary, *progress.values()], memory_refs)
+            if refs:
+                lineage["memory_refs"] = refs
+            payload = json.dumps([task_id, author, summary, progress, checks, files, refs], ensure_ascii=False)
             if db.execute(
                 "SELECT 1 FROM tasks WHERE claim IS NOT NULL AND instr(?, claim) > 0 LIMIT 1",
                 (payload,),
@@ -349,6 +384,8 @@ class Exchange:
             checkpoints.stamp(receipt_obj, before, after, progress, checks)
             report = receipts.report(self.project, receipt_obj, recheck=False)
             info = checkpoints.assess(receipt_obj["checkpoint"], report, after, state)
+            receipt_obj["checkpoint"].update(lineage)
+            info.update(lineage)
             if direction:
                 receipt_obj["checkpoint"]["direction_revision"] = direction["revision"]
                 info["direction"] = direction

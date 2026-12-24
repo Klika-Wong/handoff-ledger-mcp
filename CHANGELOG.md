@@ -1,5 +1,10 @@
 # Changelog · 版本记录
 
+## Unreleased · 开发中
+
+- 完整交接摘要、按任务追读、记忆来源校验、并发追加和保留历史的恢复。已有客户端仍按版本检查替换写入。
+- Full handoff summaries, independent task catch-up, scoped citations, additive updates and forward-only recovery. Replacement writes still require the current revision.
+
 ## Handoff Ledger MCP 0.4.0
 
 - 新增 `--isolated-instance`，每个 stdio 进程使用独立的临时笔记和上下文。Windows 回执可核验同一目录的两种卷标识。

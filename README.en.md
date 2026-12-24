@@ -10,6 +10,8 @@ Claude Code can leave a task for Codex with the next step and the project decisi
 
 Handoff Ledger is a local MCP server. Agents in **the same Git working tree** share tasks, project context and review records. Each named client keeps its private notes separate.
 
+See [independent readers, concurrent additions and recovery](docs/guide.en.md#independent-readers-and-concurrent-writers) on the development branch.
+
 [![CI](https://github.com/Klika-Wong/handoff-ledger-mcp/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Klika-Wong/handoff-ledger-mcp/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/handoff-ledger-mcp)](https://pypi.org/project/handoff-ledger-mcp/)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-176B55)](https://github.com/Klika-Wong/handoff-ledger-mcp/blob/main/pyproject.toml)
