@@ -2,97 +2,199 @@
 
 <p align="center"><img src="docs/readme/logo.png" width="76" height="76" alt="Handoff Ledger"></p>
 
-# Handoff Ledger MCP · 多个 AI 共用一本项目账本 [![Tweet this](https://img.shields.io/badge/Tweet_this-111111?logo=x&logoColor=white)](https://twitter.com/intent/tweet?text=%E5%A4%9A%E4%B8%AA%20AI%20%E5%85%B1%E7%94%A8%E4%B8%80%E6%9C%AC%E9%A1%B9%E7%9B%AE%E8%B4%A6%E6%9C%AC%E3%80%82%E5%88%87%E6%8D%A2%20Claude%20Code%20%E5%92%8C%20Codex%EF%BC%8C%E6%8E%A5%E7%9D%80%E4%B8%8A%E6%AC%A1%E7%9A%84%E4%BB%BB%E5%8A%A1%E3%80%81%E9%A1%B9%E7%9B%AE%E8%83%8C%E6%99%AF%E5%92%8C%E9%AA%8C%E6%94%B6%E8%AE%B0%E5%BD%95%E5%BE%80%E4%B8%8B%E5%81%9A%E3%80%82&url=https%3A%2F%2Fgithub.com%2FKlika-Wong%2Fhandoff-ledger-mcp)
+<h1 align="center">Handoff Ledger MCP</h1>
 
-**任务做到哪一步，为什么这样改，哪些改动已经验收？**
+<p align="center"><b>多个 AI 编程助手共用一本项目账本</b><br>Claude Code 做到一半，换 Codex 接着干，不用从头再讲一遍。</p>
 
-Claude Code 做到一半，换 Codex 接手，不用从头再讲一遍。上一个助手留下进度和下一步，接手的助手能查到当时的决策依据和验收结果，还能核对哪些文件与交接时不一致。
+<p align="center">
+<a href="https://pypi.org/project/handoff-ledger-mcp/"><img src="https://img.shields.io/pypi/v/handoff-ledger-mcp" alt="PyPI"></a>
+<a href="https://pypistats.org/packages/handoff-ledger-mcp"><img src="https://img.shields.io/pypi/dm/handoff-ledger-mcp" alt="PyPI downloads"></a>
+<a href="https://github.com/Klika-Wong/handoff-ledger-mcp/actions/workflows/ci.yml"><img src="https://github.com/Klika-Wong/handoff-ledger-mcp/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+<a href="https://github.com/Klika-Wong/handoff-ledger-mcp/blob/main/pyproject.toml"><img src="https://img.shields.io/badge/Python-3.10%2B-176B55" alt="Python 3.10+"></a>
+<a href="https://github.com/Klika-Wong/handoff-ledger-mcp/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue" alt="MIT License"></a>
+<a href="https://glama.ai/mcp/servers/Klika-Wong/handoff-ledger-mcp"><img src="https://glama.ai/mcp/servers/Klika-Wong/handoff-ledger-mcp/badges/score.svg" alt="Glama"></a>
+</p>
 
-Handoff Ledger 是一个本地 MCP 服务。多个助手在**同一个 Git 工作目录**里共用任务、项目上下文和验收记录。日常交接写一条摘要，重要改动由你批准范围、检查交付。
-
-**从一个目标开始双端协作**　Codex 和反重力可以协商分工、认领子任务、交换证据并交叉复核。你设定目标和预算，双方无法解决的分歧交给你。
-
-[试用双端协作](#从目标到交叉复核) · [订阅与离线恢复](docs/peers.zh-CN.md) · [独立追读与并发追加](README.zh-CN.md#两个助手如何独立跟进同一任务)
-
-[![CI](https://github.com/Klika-Wong/handoff-ledger-mcp/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Klika-Wong/handoff-ledger-mcp/actions/workflows/ci.yml)
-[![PyPI](https://img.shields.io/pypi/v/handoff-ledger-mcp)](https://pypi.org/project/handoff-ledger-mcp/)
-[![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-176B55)](https://github.com/Klika-Wong/handoff-ledger-mcp/blob/main/pyproject.toml)
-[![MIT License](https://img.shields.io/badge/License-MIT-blue)](https://github.com/Klika-Wong/handoff-ledger-mcp/blob/main/LICENSE)
-[![PyPI downloads](https://img.shields.io/pypi/dm/handoff-ledger-mcp)](https://pypistats.org/packages/handoff-ledger-mcp)
-[![Glama](https://glama.ai/mcp/servers/Klika-Wong/handoff-ledger-mcp/badges/score.svg)](https://glama.ai/mcp/servers/Klika-Wong/handoff-ledger-mcp)
-
-**招募协作者** · [实测一次双客户端接力](#邀请协作验证新版交接) · [挑一个开发任务](CONTRIBUTING.md#参与贡献) · [反馈问题](https://github.com/Klika-Wong/handoff-ledger-mcp/issues/new?template=bug_report.yml)
-
-欢迎带来失败案例、并发测试或文档改进。先用虚构项目复现，再提交脱敏的 Issue 或 PR，由维护者审核后合并。
-
-[下载源码 ZIP](https://github.com/Klika-Wong/handoff-ledger-mcp/archive/refs/heads/main.zip) · [快速开始](#快速开始) · [客户端接入手册](https://github.com/Klika-Wong/handoff-ledger-mcp/blob/main/README.zh-CN.md) · [实测范围](#011-客户端实测范围)
+<p align="center">
+<a href="#一分钟接入">一分钟接入</a> ·
+<a href="#它能做什么">功能</a> ·
+<a href="#支持的客户端">客户端</a> ·
+<a href="README.zh-CN.md">完整手册</a> ·
+<a href="CHANGELOG.md">更新日志</a> ·
+<a href="https://github.com/Klika-Wong/handoff-ledger-mcp/issues">反馈</a>
+</p>
 
 ![同一条交接中，src/auth.py 已变，测试文件未变](docs/readme/walkthrough.gif)
 
-*约 10 秒。根据本地演示脚本的真实输出制作，两个 MCP 进程共用一个临时 Git 仓库，无需 AI 账号。*
+<p align="center"><sub>约 10 秒。根据本地演示脚本的真实输出制作：两个 MCP 进程共用一个临时 Git 仓库，无需 AI 账号。</sub></p>
 
-## 从目标到交叉复核
+## 为什么需要它
 
-以下功能随仓库源码提供，PyPI 0.4.0 尚未包含。按[快速开始](#快速开始)在独立虚拟环境安装源码，然后进入可信的空白测试目录。先试手动模式，不会启动模型。
+在两个 AI 之间切换时，最容易丢的是三样东西：
 
-```sh
-hl --project . team --manual --goal "设计库存分配查询，给出缺货与跨仓拆单的验收样例" --calls 10
+- **进度**：做到哪一步，下一步做什么
+- **理由**：为什么这样改，哪些方案已经否掉
+- **证据**：上次的测试结论现在还算不算数
+
+手写 `HANDOFF.md` 能记下前两样，但守不住第三样。你或另一个助手改过文件后，旧摘要不会自己报警。Handoff Ledger 在交接时给相关文件记下 SHA-256 指纹，接手的助手一读回交接，就知道哪些文件和当时不一样了。
+
+它是一个本地 MCP 服务，数据只存在你的仓库里，不需要云服务、Docker 或向量数据库。
+
+```text
+Claude Code (MCP) ──┐
+                    ├──▶ Handoff Ledger (.handoff-ledger/ · SQLite FTS5 + SHA-256)
+Codex / Cursor (MCP)┘                    ▲
+                                         └── 你在终端：hl approve / hl review / hl direct
 ```
 
-命令返回一个 `run` 编号。用 `hl --project . team-status --run ID` 查看协作板，把 `ID` 换成该编号。手动模式由两个绑定的 MCP 客户端通过 `team_read` 和 `team_submit` 推进。
+## 一分钟接入
 
-**自动模式会把目标和本轮共享内容发送给两端模型并消耗额度。** 先用 `hl --project . discover` 核对宿主和型号，确认后去掉 `--manual` 创建新的自动任务。调用次数与输入字符上限不能代替费用上限。双方通过复核后，仍需独立验收产物。
+已安装 [uv](https://docs.astral.sh/uv/) 时，复制两行即可，`uvx` 会从 PyPI 拉取最新版本：
 
-一次虚构多仓订单测试中，反重力认领分配引擎，Codex 认领报表。双方交换样例并复核了对方的查询。独立验收程序对 105 组数据做了 420 次视图比对，全部一致。[查看运行、暂停和争议处理方法](docs/team.zh-CN.md)
+```sh
+claude mcp add -s user handoff-ledger -- uvx handoff-ledger-mcp serve --agent claude-code
+codex mcp add handoff-ledger -- uvx handoff-ledger-mcp serve --agent codex
+```
 
-## 我们的愿景
+重启两个客户端，在**同一个 Git 仓库**里分别对助手说：
 
-**让人决定方向，让 AI 自己把细节做完。** 切换助手时，项目应该记得人为什么作出某个决定、哪些问题还没解决、上次的测试结论还能不能用。你不必在两个对话窗口之间反复转述这些信息。
+> 调用 `handoff_status`，只告诉我项目路径和客户端名。
 
-比如，助手想新增一个测试文件。它可以先把理由和风险写下来，继续排查已经允许修改的代码。你只需要决定是否扩大范围。换一个助手接手，它能看到同一份决定，也能查到哪些证据需要重新核实。
+两边返回的 `project` 相同就接通了。`--agent` 让两个客户端的工作笔记分开保存。
 
-## 一次交接，怎么发现摘要已经过时？
+- **需要 `hl` 终端命令**（审批、验收、设方向）：运行 `uv tool install handoff-ledger-mcp` 或 `python -m pip install handoff-ledger-mcp`。
+- **Cursor、Gemini CLI、OpenCode 或手动写配置文件**：展开下方配置片段直接粘贴，或运行 `uvx --from handoff-ledger-mcp hl config --format cursor` 生成（支持 `claude-code`、`codex`、`cursor`、`gemini-cli`、`opencode`）。
 
-Claude Code 留下的摘要说「TTL 已设为 60，接下来检查测试」。切换到 Codex 之前，你在另一个窗口把 60 改成了 90。两次编辑都没提交，摘要也没更新。
+<details>
+<summary>手动配置片段（Cursor / Gemini CLI / OpenCode / JSON &amp; TOML）</summary>
 
-Codex 读回这条交接，发现 **`src/auth.py` 与交接时不一致，`src/test_auth.py` 仍然一致**。它先打开 `src/auth.py`，就能看到现在的值是 90。SHA-256 用来核对已记录文件的当前内容，具体改了什么还要看文件或 Git 差异。
+**Cursor / Gemini CLI / Claude Code**（按客户端改 `--agent` 为 `cursor`、`gemini-cli` 或 `claude-code`）：
 
-写交接时调用一次 `task_handoff`，默认扫描 Git 改动。接手时只传话题名，服务会重新核对已记录的文件。两个助手同时更新摘要时，旧版本写入会被拒绝。[交接实现](https://github.com/Klika-Wong/handoff-ledger-mcp/blob/main/src/handoff_ledger_mcp/exchange.py) · [回执字段](https://github.com/Klika-Wong/handoff-ledger-mcp/blob/main/README.zh-CN.md#常见问题与参考)
+```json
+{
+  "mcpServers": {
+    "handoff-ledger": {
+      "command": "uvx",
+      "args": ["handoff-ledger-mcp", "serve", "--agent", "cursor"]
+    }
+  }
+}
+```
 
-## 重要改动，先批准再验收
+**Codex**（`~/.codex/config.toml`）：
 
-例如把 TTL 调到 120，只允许改实现和测试。让助手用 `task_propose` 列出这两个文件和验收条件，你在仓库里运行 `hl approve`，看清范围后按 **y** 锁定基线。助手领单、修改、提交后，你运行 `hl review` 核对哈希和 Git 差异统计。看过实际代码并跑完测试，再按 **y** 验收、**n** 打回或 **s** 暂缓。全程不用手抄工单 ID。
+```toml
+[mcp_servers.handoff_ledger]
+command = "uvx"
+args = ["handoff-ledger-mcp", "serve", "--agent", "codex"]
+```
 
-实测中，我们故意让工作区写着 120，暂存区留着 121。即使工作区指纹与交付时一致，验收也会指出暂存版本不符。工具不会替你暂存、提交或恢复文件。需要把审批权留给人时，请同时限制助手的终端权限。[验收检查](https://github.com/Klika-Wong/handoff-ledger-mcp/blob/main/src/handoff_ledger_mcp/git_state.py)
+**OpenCode**：
 
-## 哪些内容留给下一个助手
+```json
+{
+  "mcp": {
+    "handoff-ledger": {
+      "type": "local",
+      "command": ["uvx", "handoff-ledger-mcp", "serve", "--agent", "opencode"],
+      "enabled": true
+    }
+  }
+}
+```
 
-**项目决定**可以由助手提出，经你确认后共享。**工作笔记**按项目和客户端名称分开。接手时先用 `project_brief` 看摘要，再按需要检索记忆或展开上下文。0–3 级摘要保留了到原文的引用，可以逐层找回。
+没有 `uv` 时，先 `python -m pip install handoff-ledger-mcp`，再运行 `hl config --installed --agent codex --format codex` 生成绝对路径配置。更多说明见[客户端接入手册](README.zh-CN.md)。
 
-默认项目数据在本机 `.handoff-ledger/`，使用 SQLite FTS5 和 JSONL。只需 Python 和官方 MCP SDK，无需 Docker、向量数据库或 Embedding API。文件回执保存指纹和元数据，摘要和笔记以文本保存。请勿写入真实密钥。
+</details>
 
-## 让人决定范围，让助手处理细节
+### 试一次交接
 
-在有 `ttl.py` 的练习仓库运行下面两行。第一行约定方向，第二行只预览计划，不会发起审批。
+1. 在练习仓库新建 `demo.py`，写入 `ttl = 60`。
+2. 对第一个助手说：「用 `task_handoff` 在新话题 `ttl-demo` 留下摘要『TTL 为 60，接着检查测试』，确认记录了 demo.py。」
+3. 把 60 改成 90 并保存。
+4. 对第二个助手说：「只读 `task_handoff(task_id="ttl-demo")`，告诉我哪些文件变了，先别改代码。」
+
+你应该看到 `demo.py` 出现在 `changed` 里。
+
+## 它能做什么
+
+| 能力 | 说明 | 入口 |
+|---|---|---|
+| **交接与变更检测** | 一次调用写下摘要并记录文件指纹；接手时重新核对。两个助手同时更新时，旧版本写入会被拒绝 | `task_handoff` · `task_resume` · `hl resume` |
+| **人批范围，人做验收** | 助手列出文件和验收条件；你在终端锁定基线，交付后核对哈希与 Git 差异，再决定通过、打回或暂缓 | `task_propose` · `hl approve` · `hl review` |
+| **方向设置** | 一次约定目标、文件范围和验收标准。范围内助手自主调试和重试，需要越界时再请你决定 | `hl direct` · `hl decide` |
+| **项目记忆** | 项目决定经你确认后共享；各客户端的工作笔记分开保存；0–3 级摘要保留到原文的引用 | `project_brief` · `memory_search` · `private_note` |
+| **并行实例** | 同一宿主下的开发者和审查者各用独立实例，笔记和阅读进度互不干扰 | `serve --instance` · `--isolated-instance` |
+| **双端协作**（源码预览） | 两个客户端按同一目标协商分工、交换证据、交叉复核 | `hl team` · `team_read` · `team_submit` |
+
+PyPI 0.4.0 提供 23 个 MCP 工具，定义见 [server.py](src/handoff_ledger_mcp/server.py)。
+
+## 交接时怎样发现摘要过时
+
+Claude Code 留下摘要：「TTL 已设为 60，接下来检查测试。」切换到 Codex 之前，你在另一个窗口把 60 改成了 90。两次编辑都没提交，摘要也没更新。
+
+Codex 读回这条交接，看到 **`src/auth.py` 与交接时不一致，`src/test_auth.py` 仍然一致**。它会先打开 `src/auth.py`，发现现在的值是 90。
+
+- 写交接只需调用一次 `task_handoff`，默认从 Git 改动里找文件。
+- 接手时只传话题名，服务会重新核对已记录的文件。
+- SHA-256 告诉你**哪些文件变了**；具体改了什么，看文件或 Git 差异。
+
+[交接实现](src/handoff_ledger_mcp/exchange.py) · [回执字段说明](README.zh-CN.md#常见问题与参考)
+
+## 重要改动：先批准，再验收
+
+比如要把 TTL 调到 120，并且只允许改实现和测试：
+
+1. 助手用 `task_propose` 列出这两个文件和验收条件。
+2. 你运行 `hl approve`，看清范围后按 **y** 锁定基线。
+3. 助手领单、修改、提交。
+4. 你运行 `hl review` 核对哈希和 Git 差异统计，看过代码、跑完测试后按 **y** 验收、**n** 打回或 **s** 暂缓。
+
+全程不用手抄工单 ID。实测中，我们故意让工作区写 120、暂存区留 121：即使工作区指纹与交付一致，验收也会指出暂存版本不符。[验收检查实现](src/handoff_ledger_mcp/git_state.py)
+
+不想走审批时，用 `hl direct` 一次约定范围即可：
 
 ```sh
 hl direct ttl-fix --goal "Set TTL to 90" --file ttl.py --accept "Keep public API"
-hl direction ttl-fix --plan ttl.py --plan test.py
 ```
 
-助手可以直接修改 `ttl.py` 并重试测试。新增 `test.py` 需要先提出变更。用 `hl status` 找到待决话题，运行 `hl direction ttl-fix` 查看建议，再用 `hl decide` 作决定。普通话题无需设置方向。范围检查提供协作提示，终端权限仍需由宿主管理。
+助手可以直接修改 `ttl.py` 并重试测试；想新增文件时需要先提出变更，由你用 `hl decide` 决定。[示例](README.zh-CN.md#人定方向助手自主执行)
 
-**0.2.0 接手入口**　`hl resume` 查看最近交接，`hl resume <话题> --history` 查看历史。旧报告仍保留，文件或 Git HEAD 变化后会提示重新核实。详见[接手上次的任务](README.zh-CN.md#接手上次的任务)。
+## 支持的客户端
 
-**0.3.0 方向设置**　用 `hl direct` 约定目标、文件范围和验收条件。助手自主调试和重试，改变方向时再请你决定。[查看示例](README.zh-CN.md#人定方向助手自主执行)
+| 客户端 | 状态 | 实测内容 |
+|---|---|---|
+| Claude Code ↔ Codex CLI | ✅ 完整验证 | 双向读写交接、识别文件变化、拒绝旧版本覆盖；Codex 起草工单，Claude Code 领单修改提交，终端完成审批和验收 |
+| Cursor | 🟡 已握手 | 用生成的配置启动服务并完成 MCP 握手，尚未在编辑器内验证 |
+| Gemini CLI | 🟡 已连接 | `mcp list` 显示已连接，模型尚未完成工具调用 |
+| OpenCode | 🟡 已连接 | `mcp list` 显示已连接，尚未验证完整交接 |
 
-**0.4.0 并行协作**　同一个宿主下的开发者和审查者可用独立的 `--instance` 保存各自的笔记和阅读进度，并通过 `--archive-task` 限定归档范围。参见[角色配置与记忆复用](README.zh-CN.md#在同一个宿主里分开开发和审查)。
+以上为 Windows 上的实测记录（0.1.1）；后续版本复跑了自动化测试和双进程演示。**你在用其他客户端或系统？** 欢迎[提交测试结果](https://github.com/Klika-Wong/handoff-ledger-mcp/issues/new?title=%5BClient%20test%5D%20)，复现步骤和提示词见[手册](README.zh-CN.md#用两种-ai-客户端验证接力)。
 
-并行智能体可各自启动独立的 `hl --project . serve --agent codex --isolated-instance`。即使任务相同，私有笔记和上下文也分开保存。正常退出后临时数据清理，需接续的进度请先写入共享交接。
+## 数据与安全
 
-## 快速开始
+- 项目数据默认在本机 `.handoff-ledger/`，使用 SQLite FTS5 和 JSONL；只依赖 Python 和官方 MCP SDK。
+- 文件回执只保存指纹和元数据；摘要和笔记以明文保存，**请勿写入密钥**。
+- 工具不会替你暂存、提交或恢复文件；MCP 接口不提供审批工具。
+- 文件范围检查是协作提示，不是沙箱。需要把审批权留给人时，请同时在宿主里限制助手的终端权限。
 
-准备 Git 和带 SQLite FTS5 的 Python 3.10+ 虚拟环境。想先看动图里的结果，下载并解压上面的 ZIP，在含 `pyproject.toml` 的目录运行。
+## 双端协作（源码预览）
+
+> [!NOTE]
+> 以下功能仅在仓库源码中提供，PyPI 0.4.0 尚未包含。请在独立虚拟环境中从源码安装，并在可信的空白测试目录中试用。
+
+```sh
+hl --project . team --manual --goal "设计库存分配查询，给出缺货与跨仓拆单的验收样例" --calls 10
+hl --project . team-status --run <ID>
+```
+
+手动模式不会启动模型，由两个绑定的 MCP 客户端通过 `team_read` 和 `team_submit` 推进。**自动模式会把目标和共享内容发送给两端模型并消耗额度**：先用 `hl --project . discover` 核对宿主和型号，再去掉 `--manual`。调用次数和输入字符上限不能代替费用上限；双方复核通过后，仍需独立验收产物。
+
+一次虚构多仓订单测试中，Antigravity 认领分配引擎、Codex 认领报表，双方交换样例并复核对方的查询；独立验收程序对 105 组数据做了 420 次视图比对，全部一致。[运行、暂停与争议处理](docs/team.zh-CN.md) · [订阅与离线恢复](docs/peers.zh-CN.md)
+
+## 从源码运行
+
+准备 Git 和带 SQLite FTS5 的 Python 3.10+ 虚拟环境，在源码根目录运行：
 
 ```sh
 python -m pip install .
@@ -103,69 +205,50 @@ python examples/roles_demo.py
 hl doctor
 ```
 
-看到 `"changed": ["src/auth.py"]` 和 `PASS` 就跑通了。只想装工具时，[PyPI](https://pypi.org/project/handoff-ledger-mcp/) 上的安装命令是 `python -m pip install handoff-ledger-mcp`。
+看到 `"changed": ["src/auth.py"]` 和 `PASS` 就跑通了。
 
-在 0.3.0 中，`hl config --format cursor` 等指定客户端的命令默认使用同名身份。`generic` 保留旧默认值，建议显式填写 `--agent`。已有配置不会被改写。更名后旧笔记仍在原分区，请先用 `handoff_status` 核对项目和身份，再决定是否切换。
-
-从 0.1.1 起，MCP 客户端可以直接用 `uvx handoff-ledger-mcp` 启动本地服务，等效于 `uvx handoff-ledger-mcp serve`。在终端直接运行时，程序会等待客户端从标准输入发来请求。查看用法请运行 `hl --help`。需要私有笔记时，为两个客户端分别配置 `serve --agent claude-code` 和 `serve --agent codex`。
-
-**接入 Claude Code 和 Codex**，在刚安装的环境运行下面两行。
-
-```sh
-hl config --installed --agent claude-code --format claude-code
-hl config --installed --agent codex --format codex
-```
-
-1. 把第一段服务配置合入 `~/.claude.json`，第二段合入 `~/.codex/config.toml`，保留原有服务。命令只打印配置，保留安装环境并重载客户端。
-2. 在两端打开同一个 Git 仓库，分别让助手「调用 `handoff_status`，只告诉我项目路径和客户端名」。检查两边的 `project` 相同。默认从进程启动目录向上查找 Git 根，不同克隆和 worktree 各有一本账。
-3. 在练习仓库新建 `demo.py`，写入 `ttl = 60`。对第一个助手说「用 `task_handoff` 在新话题 `ttl-demo` 留下摘要『TTL 为 60，接着检查测试』，确认记录了 demo.py。」
-4. 把 60 改成 90 并保存。对第二个助手说「只读 `task_handoff(task_id="ttl-demo")`，告诉我哪些文件变了，先别改代码。」你应该看到 `demo.py` 出现在 `changed` 里。
-
-## 邀请协作验证新版交接
-
-如果你有两个 AI 编程客户端，欢迎试一次「A 留下结论，B 发现文件已变」。我们尤其想知道 Claude Code 原生登录、Codex、Gemini CLI、OpenCode 和 Cursor 在不同系统上的结果。没有模型账号也能跑本地自检。请按下方步骤从仓库源码安装，并附上测试的提交号。
-
-[复现步骤、可复制提示词和反馈格式](README.zh-CN.md#用两种-ai-客户端验证接力) · [提交测试结果](https://github.com/Klika-Wong/handoff-ledger-mcp/issues/new?title=%5BClient%20test%5D%20)
-
-**此前的分支实测**　Windows 上双进程自检通过，Claude Code 已连接，Codex 原生客户端已直接调用接续和分段读取工具。新版的双模型自主接力仍需复核。欢迎提交脱敏失败案例或附回归测试的 PR，维护者审核后合并。
-
-## 0.1.1 客户端实测范围
-
-下表保留此前在 Windows 上的客户端实测记录。0.3.0 复跑了自动化测试和两项本地 MCP 双进程演示。新版方向设置仍欢迎大家在各客户端内实测。
-
-| 客户端 | 在 Windows 上验证了什么 |
-|---|---|
-| Claude Code 2.1.335 ↔ Codex CLI 0.178.0-alpha.5 | 双向读写交接，识别文件变化，拒绝旧版本覆盖。Codex 起草工单，Claude Code 领单、修改并提交，终端完成审批和验收。 |
-| OpenCode CLI 2.4.2 | 客户端的 `mcp list` 显示已连接。本次模型请求未能调用交接工具，尚未验证完整交接。 |
-| Gemini CLI 0.72.1 | 客户端的 `mcp list` 显示已连接。本次模型请求在调用工具前停止，尚未验证完整交接。 |
-| Cursor | 用生成的配置启动服务并完成 MCP 握手。本机未找到 Cursor，尚未在编辑器内验证。 |
-
-这次 Claude Code 通过兼容网关使用 WorkBuddy 的 `hy4flash-free`，Codex 使用 `gpt-6.2-astra`。这次没有验证 Anthropic 原生登录。你可以继续用自己客户端已有的模型配置。客户端显示已连接后，试着让助手调用 `handoff_status`，确认模型也能实际调用工具。
-
-## 使用与开发文档
-
-- [版本说明与升级注意事项](CHANGELOG.md)
-
-- [五种客户端配置、首次交接和验收步骤](https://github.com/Klika-Wong/handoff-ledger-mcp/blob/main/README.zh-CN.md)
-- [演示脚本](https://github.com/Klika-Wong/handoff-ledger-mcp/blob/main/examples/handoff_demo.py) · [MCP 工具定义](https://github.com/Klika-Wong/handoff-ledger-mcp/blob/main/src/handoff_ledger_mcp/server.py) · [回归测试](https://github.com/Klika-Wong/handoff-ledger-mcp/tree/main/tests)
-- [Model Desk Workbench · 个人中台](https://github.com/Klika-Wong/model-desk-workbench) 提供多助手协作的 Windows 桌面界面。这个 MCP 服务可以独立运行。
+## 常见问题
 
 <details>
-<summary>文件没出现在回执里怎么办？</summary>
+<summary>两个客户端返回的 <code>project</code> 不一样？</summary>
+
+服务从进程启动目录向上查找 Git 根。不同克隆和不同 worktree 各有一本账，请确认两个客户端打开的是同一个目录。
+
+</details>
+
+<details>
+<summary>文件没出现在回执里？</summary>
 
 先看 `coverage`、`skipped_reasons` 和 `truncated`。自动扫描最多记录 30 个合格文件，敏感路径、过大的文件和交接前已删除的文件会被跳过。已提交或工作区干净时，可以显式传 `files=["src/auth.py"]`。只有清单非空、覆盖完整并且全部匹配时，`verified` 才为真。
 
 </details>
 
 <details>
-<summary>从源码构建与验证</summary>
+<summary>和 basic-memory 这类记忆服务有什么区别？</summary>
 
-在源码根目录安装后，运行回归测试和两进程演示。
+记忆服务侧重跨项目的长期知识检索。Handoff Ledger 侧重**同一个仓库里任务交接的状态和文件证据**：谁做到哪一步、哪些文件在交接后变了、哪些改动已经验收。两者可以同时使用。
+
+</details>
+
+<details>
+<summary>升级到 0.3.0 后，原来的笔记找不到了？</summary>
+
+从 0.3.0 起，`hl config --format cursor` 等指定客户端的命令默认使用同名身份；`generic` 保留旧默认值。已有配置不会被改写，但更名后旧笔记仍在原分区。请先用 `handoff_status` 核对项目和身份，再决定是否切换。
+
+</details>
+
+<details>
+<summary>同一个宿主里怎么分开开发和审查？</summary>
+
+给每个角色配置独立的 `--instance`，并用 `--archive-task` 限定归档范围，详见[角色配置与记忆复用](README.zh-CN.md#在同一个宿主里分开开发和审查)。如果并行智能体不应共用笔记，可各自启动 `hl --project . serve --agent codex --isolated-instance`，正常退出后临时数据会被清理，需接续的进度请先写入共享交接。
+
+</details>
+
+<details>
+<summary>从源码构建与验证</summary>
 
 ```sh
 python -m unittest discover -s tests
-python examples/handoff_demo.py
-python examples/direction_demo.py
 python -m pip install build twine
 python -m build
 python -m twine check --strict dist/*
@@ -173,17 +256,24 @@ python -m twine check --strict dist/*
 
 </details>
 
-## 参与开发
+## 文档
 
-欢迎带着真实的交接问题来试用。可以先用一个临时仓库，验证两个客户端能否接着同一项任务工作、识别文件变化、各自保留工作笔记。把客户端版本、步骤和脱敏结果发到 [Issues](https://github.com/Klika-Wong/handoff-ledger-mcp/issues)，或从[贡献指南](https://github.com/Klika-Wong/handoff-ledger-mcp/blob/main/CONTRIBUTING.md)选一个小改动。
+- [客户端接入手册](README.zh-CN.md)：五种客户端配置、首次交接和严格验收
+- [更新日志与升级注意事项](CHANGELOG.md)
+- [演示脚本](examples/handoff_demo.py) · [MCP 工具定义](src/handoff_ledger_mcp/server.py) · [回归测试](tests)
+- [Model Desk Workbench](https://github.com/Klika-Wong/model-desk-workbench)：多助手协作的 Windows 桌面界面，本服务也可独立运行
 
-我们优先补齐常用客户端接入、检索和交接验证。普通交接可以直接记录。严格任务由人批准文件范围、另行验收，项目记忆提案经确认后生效。MCP 不提供审批工具。若助手能运行终端命令，仍需在宿主中限制权限。
+## 参与与反馈
 
-## 反馈与 Star History
+我手头能用的 AI 编程助手和运行环境有限，**最需要的是你在自己的客户端里跑一次交接**，告诉我结果。
 
-**用的是其他客户端？** 我手头能用的 AI 编程助手和运行环境有限，暂时无法逐一适配所有客户端（harness）。欢迎在 [GitHub Issues](https://github.com/Klika-Wong/handoff-ledger-mcp/issues) 告诉我你用的工具、版本、系统，以及想在哪两个工具间接力。跑通了也欢迎分享配置或提 PR。遇到问题时请附上预期结果、实际现象和最短复现步骤，贴出前先删去密钥、私人路径和项目内容。
+- [提交客户端测试结果](https://github.com/Klika-Wong/handoff-ledger-mcp/issues/new?title=%5BClient%20test%5D%20)：附上客户端版本、系统和测试的提交号
+- [报告 Bug](https://github.com/Klika-Wong/handoff-ledger-mcp/issues/new?template=bug_report.yml)：附上预期结果、实际现象和最短复现步骤
+- [提出建议](https://github.com/Klika-Wong/handoff-ledger-mcp/issues/new?template=feature_request.yml) · [挑一个开发任务](CONTRIBUTING.md#参与贡献)
 
-[报告 Bug](https://github.com/Klika-Wong/handoff-ledger-mcp/issues/new?template=bug_report.yml) · [提出建议](https://github.com/Klika-Wong/handoff-ledger-mcp/issues/new?template=feature_request.yml) · [查看已有反馈](https://github.com/Klika-Wong/handoff-ledger-mcp/issues)
+我们优先补齐常用客户端接入、检索和交接验证。贴出日志前，请先删去密钥、私人路径和项目内容。
+
+如果它帮你省了一次重复解释，欢迎点个 ⭐，或[分享给朋友](https://twitter.com/intent/tweet?text=%E5%A4%9A%E4%B8%AA%20AI%20%E5%85%B1%E7%94%A8%E4%B8%80%E6%9C%AC%E9%A1%B9%E7%9B%AE%E8%B4%A6%E6%9C%AC%E3%80%82%E5%88%87%E6%8D%A2%20Claude%20Code%20%E5%92%8C%20Codex%EF%BC%8C%E6%8E%A5%E7%9D%80%E4%B8%8A%E6%AC%A1%E7%9A%84%E4%BB%BB%E5%8A%A1%E3%80%81%E9%A1%B9%E7%9B%AE%E8%83%8C%E6%99%AF%E5%92%8C%E9%AA%8C%E6%94%B6%E8%AE%B0%E5%BD%95%E5%BE%80%E4%B8%8B%E5%81%9A%E3%80%82&url=https%3A%2F%2Fgithub.com%2FKlika-Wong%2Fhandoff-ledger-mcp)。
 
 [![Handoff Ledger MCP Star History](https://api.star-history.com/svg?repos=Klika-Wong/handoff-ledger-mcp&type=Date)](https://www.star-history.com/#Klika-Wong/handoff-ledger-mcp&Date)
 
