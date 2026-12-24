@@ -314,11 +314,23 @@ def build_parser() -> argparse.ArgumentParser:
     p_watch.add_argument("--after-seq", type=int, default=0)
     p_watch.add_argument("--idle", type=int, default=60, help="Exit after this many quiet seconds")
     p_listen = sub.add_parser("listen", help="Opt in to sending one topic to a local model CLI")
+    for name in ("authorize", "supervise", "guard", "control"):
+        subcommand = sub.add_parser(name, help="Manage operator-approved local peer schedules")
+        if name != "control":
+            subcommand.add_argument("--plan", required=True, help="Trusted operator-owned JSON plan")
+        if name != "authorize":
+            subcommand.add_argument("--approval", required=True)
+        if name == "control":
+            subcommand.add_argument("--action", choices=("status", "pause", "resume", "revoke"),
+                                    default="status")
+        if name in ("supervise", "guard"):
+            subcommand.add_argument("--idle", type=int, help="Optional idle timeout in seconds")
+    p_listen.add_argument("--context", choices=("head", "task", "shared"), default="head")
     p_listen.add_argument("--topic", required=True)
     p_listen.add_argument("--host", choices=("codex", "antigravity"), required=True)
     p_listen.add_argument("--model", required=True)
     p_listen.add_argument("--brief", required=True, help="Fixed operator instructions, never read from the task")
-    p_listen.add_argument("--limit", type=int, default=1, help="Maximum successful replies, stop on error")
+    p_listen.add_argument("--limit", type=int, default=1, help="Maximum dispatch attempts, stop on error")
     p_listen.add_argument("--idle", type=int, default=60, help="Seconds to wait between notifications")
     p_listen.add_argument("--follow-up", action="store_true", help="Also review first-hop replies once")
     p_serve = sub.add_parser("serve", help="Run the stdio MCP server for an AI coding client")
@@ -562,22 +574,47 @@ def main(argv: list[str] | None = None) -> int:
                 print(json.dumps(item, ensure_ascii=False), flush=True)
             return 0
 
-        if args.command in ("listen", "discover"):
+        if args.command in ("authorize", "control", "supervise", "guard", "listen"):
+            from . import schedules
+
+            def emit(item):
+                print(json.dumps(item, ensure_ascii=False), flush=True)
+
+            if args.command == "control":
+                emit(schedules.control(exchange, args.approval, args.action))
+                return 0
+            transient = args.command == "listen"
+            if transient:
+                plan = dict(calls=args.limit, chars=12000000, ttl=604800, parallel=1, routes=[
+                    dict(topic=args.topic, host=args.host, model=args.model, brief=args.brief,
+                         limit=args.limit, follow_up=args.follow_up, context=args.context)])
+            else:
+                with open(args.plan, encoding="utf-8-sig") as stream:
+                    content = stream.read(256001)
+                    if len(content) > 256000:
+                        raise ValueError("plan too large")
+                    plan = json.loads(content)
+            if args.command == "authorize":
+                emit(dict(approval=schedules.authorize(exchange, plan)))
+                return 0
+            ident = schedules.authorize(exchange, plan, transient=True) if transient else args.approval
+            try:
+                if args.command == "guard":
+                    result = schedules.guard(exchange, plan, ident, idle=args.idle)
+                else:
+                    result = schedules.supervise(exchange, plan, ident, idle=args.idle, emit=emit)
+                emit(result)
+                return int(bool(result["errors"] or any(result["jobs"].get(k) for k in
+                            ("uncertain", "blocked", "budget", "conflict"))))
+            finally:
+                if transient:
+                    schedules.control(exchange, ident, "revoke")
+        if args.command == "discover":
             from . import hosts, peers
 
-            if args.command == "discover":
-                result = dict(hosts=[hosts.catalog(exchange.project, name)
-                                     for name in ("codex", "antigravity")],
-                              **peers.presence(exchange))
-            else:
-                respond = hosts.responder(exchange.project, args.host, args.model, args.brief)
-                with peers.Listener(exchange, args.topic, args.host, args.model,
-                                    follow_up=args.follow_up, ttl=240) as worker:
-                    def emit(item):
-                        print(json.dumps(item, ensure_ascii=False), flush=True)
-                    emit(dict(listening=args.topic, host=args.host, model=args.model))
-                    worker.run(respond, limit=args.limit, idle=args.idle, emit=emit)
-                return 0
+            result = dict(hosts=[hosts.catalog(exchange.project, name)
+                                 for name in ("codex", "antigravity")],
+                          **peers.presence(exchange))
         elif args.command == "status":
             result = dict(
                 project=str(exchange.project),

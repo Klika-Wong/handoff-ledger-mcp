@@ -2,6 +2,9 @@
 
 ## Unreleased · 开发中
 
+- 新增按计划授权、跨任务预算、离线排队、工作进程守护、分层上下文和暂存结果恢复。
+- Add plan-scoped quotas, offline queues, worker supervision, bounded shared context and durable reply recovery.
+
 - 新增本机宿主发现、话题通知和可选的双端唤醒。默认不启动模型。
 - Add local host discovery, topic notifications and bounded opt-in Codex / Antigravity listeners.
 

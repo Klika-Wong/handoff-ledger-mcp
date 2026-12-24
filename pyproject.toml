@@ -65,6 +65,8 @@ include = [
   "/README.zh-CN.md",
   "/README.en.md",
   "/docs/guide.en.md",
+  "/docs/peers.en.md",
+  "/docs/peers.zh-CN.md",
   "/CONTRIBUTING.md",
   "/CHANGELOG.md",
   "/LICENSE",

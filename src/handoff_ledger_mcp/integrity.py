@@ -28,7 +28,7 @@ def identifiers(values, body):
 
 
 @contextmanager
-def snapshot(exchange, writing, refs):
+def snapshot(exchange, writing, refs, *, include_pins=False):
     # Keep the memory writer lock until the checkpoint transaction commits.
     # A project without any memory does not need a new store for a plain handoff.
     if not writing:
@@ -39,7 +39,7 @@ def snapshot(exchange, writing, refs):
         yield []
         return
     memory = MemoryFlow(str(exchange.project), memory_dir=exchange.memory_dir_name)
-    with memory.locked_entries() as rows:
+    with memory.locked_entries(include_pins=include_pins) as rows:
         yield rows
 
 

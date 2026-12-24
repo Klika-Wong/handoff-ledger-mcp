@@ -292,7 +292,8 @@ class Exchange:
             if files is not None and (not isinstance(files, list) or not all(isinstance(x, str) for x in files)):
                 raise ConnectorError("files must be a list of paths")
             progress, checks = checkpoints.normalize(progress, checks, validated)
-        with integrity.snapshot(self, writing, memory_refs) as sources, self.connect() as db:
+        with integrity.snapshot(self, writing, memory_refs,
+                                include_pins=_delivery is not None) as sources, self.connect() as db:
             db.execute("BEGIN IMMEDIATE" if writing else "BEGIN")
             task = db.execute("SELECT state FROM tasks WHERE id=?", (task_id,)).fetchone()
             state = task["state"] if task else None
@@ -407,7 +408,7 @@ class Exchange:
                 (task_id, revision + 1, author, summary, json.dumps(receipt_obj, ensure_ascii=False)),
             )
             if _delivery is not None:
-                peers.complete(db, _delivery, task_id, author, revision + 1)
+                peers.complete(db, _delivery, task_id, author, revision + 1, sources)
             if not direction and not task and not restoring and not progress.get("question"):
                 peers.publish(db, task_id, author, revision + 1, 0 if _delivery is None else _delivery[2] + 1)
             return dict(task_id=task_id, mode=mode, revision=revision + 1, author=author,
