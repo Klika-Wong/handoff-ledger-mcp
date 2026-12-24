@@ -2,6 +2,16 @@
 
 # 客户端接入与验收手册
 
+## 选择协作方式
+
+| 需要完成的事 | 入口 | 是否由账本启动模型 |
+| --- | --- | --- |
+| 换助手后接着工作 | [读交接、追加与恢复](#两个助手如何独立跟进同一任务) | 否 |
+| 观察话题或离线排队 | [watch、listen 和 guard](docs/peers.zh-CN.md) | watch 不调用，其他模式需要明确授权 |
+| 给定目标后由两端分工 | [team 和 team-status](docs/team.zh-CN.md) | 自动模式调用，手动模式不调用 |
+
+新入口需要安装仓库源码。使用独立虚拟环境在仓库根目录运行 `python -m pip install .`，再用 `hl team --help` 检查版本。为客户端生成配置时加 `--installed`，避免启动包索引里的旧版。
+
 ## 在同一个宿主里分开开发和审查
 
 并行临时工作可以让宿主为每个智能体单独启动一个 stdio 服务。用 `hl --project . config --installed --format codex --agent codex --isolated-instance` 生成配置。每次启动自动分配新身份。用 `handoff_status` 核对 identity 不同，private_scope 和 context_scope 均为 connection。原始归档、压缩摘要、私有笔记在该连接内可读，正常退出时清理。异常退出可能留下临时文件。任务、项目记忆和明确写入的交接仍共享。跨连接保留进度请主动用 task_handoff 保存脱敏摘要。
@@ -265,7 +275,7 @@ hl direction ttl-fix --plan ttl.py --plan test.py
 
 ## 两个助手如何独立跟进同一任务
 
-开发分支新增的调用方式适用于同一工作树内的协作。两个客户端各自保存阅读位置，无需其中一个转发整段聊天。
+同一工作树中的助手可以独立跟进同一任务。两个客户端各自保存阅读位置，无需其中一个转发整段聊天。
 
 1. 先用 `task_handoff(task_id="checkout", summary="已核对接口", revision=0)` 建立话题。每个客户端首次调用 `task_resume(task_id="checkout", since_revision=0, after_seq=0)` 会收到当前完整交接、历史更新和任务记忆。按项目与任务分别保存进度。处理完当前页后，分别使用 `changes.next_revision` 和 `task_memory.next_seq` 继续读取，直到两个 `has_more` 都为假。版本缺口见 `changes.unavailable`。超过正文预算的记忆用同一任务的 `memory_search(task_id=..., entry_id=..., stage=...)` 取全文。
 2. 用 `memory_propose(task_id="checkout", kind="fact", title="测试批次", body="批次 QA2026A1", identifiers=["QA2026A1"])` 记录候选事实。传入 `task_id` 的 `memory_search` 和 `memory_feed` 只看这个任务，不传则看项目级记录。任务归属用于避免误读，同一项目的其他助手仍可明确指定任务查看。候选记忆须经人工确认才生效。

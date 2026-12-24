@@ -1,6 +1,6 @@
 # 两个 Agent 自主协作
 
-在装有本分支的环境中进入可信的空白项目目录。命令只从目标、预算、固定协议和本轮共享内容构造请求，不导入仓库文件、历史对话或私有记忆。自动模式会把目标和本轮产物发给两家提供方，调用本机登录的 Codex 和反重力。先确认两个型号在 `hl discover` 中可用。
+从仓库源码安装后，进入可信的空白项目目录。命令只从目标、预算、固定协议和本轮共享内容构造请求，不导入仓库文件、历史对话或私有记忆。自动模式会把目标和本轮产物发给两家提供方，调用本机登录的 Codex 和反重力。先确认两个型号在 `hl discover` 中可用。
 
 ```sh
 hl team --goal "为虚构仓库设计可组合的 SQLite 查询和验证样例" --calls 10 --chars 250000
@@ -18,5 +18,13 @@ hl control --approval ID --action revoke
 - `peer_reviewed` 仅表示双方通过。模型提供的例子属于待核对证据。正式任务、执行权限和独立验收仍由操作者控制。工具不会执行生成的代码或写入项目源文件。
 - 已完成的回合可逐版读取。已暂存的完整回合可以继续发布。遇到进程中断、宿主超时或无效回答时，先检查 `turns` 和提供方回执。孤立的 `running` 与 `uncertain` 都不会自动重发。未完成的并行批次不会部分发布。
 - 加 `--manual` 可以只创建协作板。两个外部客户端分别以 `serve --agent codex`、`serve --agent antigravity` 接入。通过 `handoff_status.teams` 发现任务，`team_read(run_id)` 获取当前版本、格式及请求，`team_submit(run_id,revision,answer)` 仅能提交对应客户端的手动回合。未绑定的连接与多实例分区无提交入口。手动模式不启动模型，次数限制仅约束接收的回合。名称绑定用于可信本机归属，不提供远程身份认证。
+
+## 两个客户端手动试跑
+
+在同一测试目录里运行 `hl --project . team --manual --goal "设计库存查询和核对样例" --calls 10`。把返回的 `run` 值作为下面的 `ID`。两个客户端分别使用 `hl --project . serve --agent codex` 和 `hl --project . serve --agent antigravity`。工作目录不同的客户端应将点号换成同一个绝对路径。
+
+1. 两边都调用 `team_read(run_id=ID)`。只有本轮需要行动的一方能读到 `turn` 和 `format`。用 `board.revision` 记录当前版本。
+2. 按 `format` 给出的字段组织回答，调用 `team_submit(run_id=ID, revision=当前版本, answer=回答对象)`。并行阶段第一份回答会返回 `published=false`，等待另一端提交，不要重发。
+3. 重新读取协作板，查看 `board.ownership`、`board.work` 和 `board.reviews`。完成后用 `team_read(run_id=ID, revision=1)` 对照首轮提案。若状态为 `needs_operator`，保留双方证据，由人决定如何修改目标或接口。
 
 协作板属于项目共享数据。只有可信用户应拥有项目数据库与宿主程序的写权限。不要把凭据或私密信息放入目标和产物。

@@ -10,7 +10,9 @@ Claude Code can leave a task for Codex with the next step and the project decisi
 
 Handoff Ledger is a local MCP server. Agents in **the same Git working tree** share tasks, project context and review records. Each named client keeps its private notes separate.
 
-See [independent readers, concurrent additions and recovery](docs/guide.en.md#independent-readers-and-concurrent-writers) on the development branch.
+**Start with a goal and a budget.** Codex and Antigravity can negotiate ownership, exchange evidence and review each other's work. Unresolved disputes go back to the operator.
+
+[Try peer projects](#from-a-goal-to-peer-review) · [Subscriptions and recovery](docs/peers.en.md) · [Independent readers and concurrent writers](docs/guide.en.md#independent-readers-and-concurrent-writers)
 
 [![CI](https://github.com/Klika-Wong/handoff-ledger-mcp/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Klika-Wong/handoff-ledger-mcp/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/handoff-ledger-mcp)](https://pypi.org/project/handoff-ledger-mcp/)
@@ -28,6 +30,20 @@ Bring a broken handoff, a concurrency test or a documentation fix. Use a scratch
 ![Agent B sees that src/auth.py changed while the test stayed the same](https://raw.githubusercontent.com/Klika-Wong/handoff-ledger-mcp/main/docs/readme/walkthrough.gif)
 
 *About 10 seconds. Illustrated from a real demo run with two MCP processes in a temporary Git repository. No AI account required.*
+
+## From a goal to peer review
+
+These features require the repository source and are absent from the PyPI 0.4.0 release. Follow [Quick start](#quick-start) in a fresh virtual environment. In a trusted empty test directory, create a manual project without launching models.
+
+```sh
+hl --project . team --manual --goal "Design stock allocation queries and test cases for shortages and split orders" --calls 10
+```
+
+Use the returned run ID in `hl --project . team-status --run ID`. Two bound MCP clients can now use `team_read` and `team_submit`.
+
+**Automatic mode sends the goal and shared work to both model providers and can consume quota.** Check `hl --project . discover` before removing `--manual` to start a new automatic run. Calls and input characters cap usage, not cost. Independently validate the output after peer review.
+
+In one fictional fulfillment project, Antigravity claimed allocation and Codex claimed reporting. They exchanged worked examples and reviewed each other's queries. An independent checker matched all 420 view comparisons across 105 datasets. [Run, pause and review a project](docs/peers.en.md#peer-projects)
 
 ## Our vision
 

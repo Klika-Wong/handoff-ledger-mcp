@@ -1,8 +1,8 @@
 # Local notifications and opt-in model listeners
 
-Use a trusted scratch project with this branch installed. `hl discover` lists native hosts, models, live listeners and recent deliveries. Codex uses its local CLI model cache. Antigravity queries the CLI and confirms the exact model again at session start. Availability and quota can change.
+Use a trusted scratch project with this checkout installed. `hl discover` lists native hosts, models, live listeners and recent deliveries. Codex uses its local CLI model cache. Antigravity queries the CLI and confirms the exact model again at session start. Availability and quota can change.
 
-`hl watch --topic checkout --idle 60` emits JSON lines with checkpoint revisions, scoped memory event metadata and listener status. Resume with `--since-revision` and `--after-seq` after processing. No model is invoked. MCP clients can inspect `handoff_status.peers` for live listeners and the last 30 deliveries. The server offers no tool for starting a process or modifying budgets.
+`hl watch --topic checkout --idle 60` emits JSON lines with checkpoint revisions, scoped memory event metadata and listener status. Resume with `--since-revision` and `--after-seq` after processing. No model is invoked. MCP clients can inspect `handoff_status.peers` for live listeners and the last 30 deliveries. MCP tools cannot launch providers or increase the approved budget.
 
 **Listeners can send shared topic text to a model provider and consume account quota.** Other writers in this project can trigger them. Opt in only for authorized data. Start one command per terminal after confirming exact model IDs locally.
 

@@ -2,6 +2,14 @@
 
 # Client setup and review guide
 
+## Choose a workflow
+
+- [Resume and append to a checkpoint](#independent-readers-and-concurrent-writers) to hand work between clients.
+- [Watch a topic or schedule listeners](peers.en.md) for metadata notifications or authorized model wake-ups.
+- [Run a peer project](peers.en.md#peer-projects) for negotiated claims and cross-review. Use `--manual` to avoid launching hosts.
+
+Install this checkout in a fresh virtual environment with `python -m pip install .` and check `hl team --help`. Pass `--installed` to `hl config` to keep both clients on that environment.
+
 ## Independent roles in one harness
 
 With 0.4.0 installed, generate a separate config for each worker from the same working tree.
@@ -276,7 +284,7 @@ For CLI saves, pipe the same JSON without task_id and revision to `hl checkpoint
 
 ## Independent readers and concurrent writers
 
-On this development branch, two clients can follow a task without forwarding chat transcripts. Each keeps its own two positions per project and topic. The host controls model selection, scheduling and permissions.
+Two clients can follow a task without forwarding chat transcripts. Each keeps its own two positions per project and topic. The host controls model selection, scheduling and permissions.
 
 - Start with `task_resume(task_id="checkout", since_revision=0, after_seq=0)` on an existing topic. The latest handoff summary is complete. Process each page before advancing `changes.next_revision` and `task_memory.next_seq`. Follow each stream until its own `has_more` is false. Each call returns up to three historical checkpoints and up to 20 current task memory records with a shared 12,000-character body budget. Inspect `changes.unavailable` for missing legacy revisions. Fetch a clipped item with `memory_search(task_id=..., entry_id=..., stage=...)`. Use the task feed when every intermediate event matters.
 - Bind candidates with `memory_propose(task_id="checkout", kind="fact", title="Batch", body="Batch QA2026A1", identifiers=["QA2026A1"])`. Use the same task ID in `memory_search` and `memory_feed`. Omit it for project records. Scope helps prevent accidental mix-ups. Clients in the same project can still ask for another task explicitly. Candidate facts remain unapproved.
