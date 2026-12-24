@@ -2,6 +2,9 @@
 
 ## Unreleased · 开发中
 
+- 新增可选 2–6 成员冻结名单、显式宿主/型号、共享额度和手动 peer 绑定；冲突认领、缺复核者或不确定调用升级给操作者。默认双端协议及历史读取兼容。
+- Add opt-in frozen 2–6 peer rosters, explicit host/models, shared budgets and manual peer bindings; conflicting claims, missing reviewers and uncertain calls require operator action. Legacy pair runs remain compatible.
+
 - 新增双端自主分工、协作请求、认领、证据复核和争议处置。
 - Add bounded peer projects with negotiated claims, cited reviews and dispute escalation.
 

@@ -312,13 +312,18 @@ def build_parser() -> argparse.ArgumentParser:
     group.add_argument("--goal", required=True)
     group.add_argument("--calls", required=True, type=int)
     group.add_argument("--chars", type=int, default=300000)
-    group.add_argument("--codex-model", default="gpt-6-astra")
-    group.add_argument("--antigravity-model", default="gemini-4-neon-high")
+    group.add_argument("--codex-model")
+    group.add_argument("--antigravity-model")
+    group.add_argument("--roster", help="Operator-owned JSON file: 2..6 peers with id, host and model")
     group.add_argument("--manual", action="store_true", help="Use bound MCP clients without launching hosts")
     group.add_argument("--resume", help="Existing automatic run with identical inputs")
     inspect = sub.add_parser("team-status", help="View team claims, artifacts, reviews and remaining budget")
     inspect.add_argument("--run", required=True)
     inspect.add_argument("--revision", type=int)
+    missing = sub.add_parser("team-unavailable", help="Stop an opt-in roster run for a missing peer")
+    missing.add_argument("--run", required=True)
+    missing.add_argument("--peer", required=True)
+    missing.add_argument("--reason", required=True)
     p_watch = sub.add_parser("watch", help="Stream local topic notifications without model calls")
     p_watch.add_argument("--topic", required=True)
     p_watch.add_argument("--since-revision", type=int, default=0)
@@ -350,6 +355,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Client identifier (e.g. claude-code, codex, opencode, gemini-cli) for private notes and attribution",
     )
+    p_serve.add_argument("--team-peer", help="Frozen roster peer ID; requires a supported --agent, no instance")
 
     p_init = sub.add_parser("init", help="Initialize a starter PROJECT_CONTEXT.md and storage directories")
     p_init.add_argument("--force", action="store_true", help="Overwrite existing PROJECT_CONTEXT.md")
@@ -551,6 +557,8 @@ def main(argv: list[str] | None = None) -> int:
             memory_dir=args.memory_dir,
         )
         if args.command == "serve":
+            if args.team_peer is not None and (args.isolated_instance or args.instance):
+                raise ValueError("team-peer does not use instance partitions")
             if args.isolated_instance:
                 with TemporaryDirectory(prefix="ledger-worker-") as private_home:
                     serve(exchange, client=args.agent, home=args.home,
@@ -558,7 +566,7 @@ def main(argv: list[str] | None = None) -> int:
                           private_home=private_home)
             else:
                 serve(exchange, client=args.agent, home=args.home,
-                      instance=args.instance, archive_task=args.archive_task)
+                      instance=args.instance, archive_task=args.archive_task, team_peer=args.team_peer)
             return 0
 
         if args.command == "init":
@@ -578,22 +586,32 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(result, ensure_ascii=False, indent=2))
             return 0
 
-        if args.command in ("team", "team-status"):
+        if args.command in ("team", "team-status", "team-unavailable"):
             from . import team
+            if args.command == "team-unavailable":
+                print(json.dumps(team.unavailable(exchange, args.run, args.peer, args.reason), ensure_ascii=False))
+                return 0
             if args.command == "team-status":
                 print(json.dumps(team.read(exchange, args.run, revision=args.revision), ensure_ascii=False))
                 return 0
-            models = dict(codex=args.codex_model, antigravity=args.antigravity_model)
+            roster = None
+            if args.roster is not None:
+                if args.codex_model is not None or args.antigravity_model is not None:
+                    raise ValueError("--roster cannot be combined with legacy model flags")
+                roster = team.roster_config(json.loads(Path(args.roster).read_text(encoding="utf-8-sig")))
+            models = None if roster else dict(
+                codex="gpt-6-astra" if args.codex_model is None else args.codex_model,
+                antigravity="gemini-4-neon-high" if args.antigravity_model is None else args.antigravity_model)
             if args.manual and args.resume:
                 raise ValueError("manual teams continue via MCP")
             inputs = (args.goal, args.calls, args.chars, models)
-            ident = args.resume or team.create(exchange, *inputs, manual=args.manual)
+            ident = args.resume or team.create(exchange, *inputs, manual=args.manual, roster=roster)
             def report(item):
                 print(json.dumps(item, ensure_ascii=False), flush=True)
             report(dict(run=ident))
             if args.manual:
                 return 0
-            result = team.run(exchange, ident, *inputs, emit=report)
+            result = team.run(exchange, ident, *inputs, roster=roster, emit=report)
             report(result)
             return 0 if result["board"]["phase"] == "peer_reviewed" else 3
 

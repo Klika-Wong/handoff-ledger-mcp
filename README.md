@@ -190,6 +190,10 @@ hl --project . team-status --run <ID>
 
 手动模式不会启动模型，由两个绑定的 MCP 客户端通过 `team_read` 和 `team_submit` 推进。**自动模式会把目标和共享内容发送给两端模型并消耗额度**：先用 `hl --project . discover` 核对宿主和型号，再去掉 `--manual`。调用次数和输入字符上限不能代替费用上限；双方复核通过后，仍需独立验收产物。
 
+可选 `--roster examples/team-roster.json` 创建 [2–6 个稳定 peer ID 的冻结名单](docs/team.zh-CN.md)，
+每人明确宿主与型号，共用额度；离开或缺少复核者交由操作者处理。
+`python -X utf8 examples/team_roster_demo.py` 可离线复现三方协作、并发单赢和失联不重发，无提供方调用。
+
 一次虚构多仓订单测试中，Antigravity 认领分配引擎、Codex 认领报表，双方交换样例并复核对方的查询；独立验收程序对 105 组数据做了 420 次视图比对，全部一致。[运行、暂停与争议处理](docs/team.zh-CN.md) · [订阅与离线恢复](docs/peers.zh-CN.md)
 
 ## 从源码运行

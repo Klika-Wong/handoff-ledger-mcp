@@ -9,6 +9,8 @@ import uuid
 from . import hosts, schedules, team_protocol as protocol
 from .peer_context import digest, encoded
 
+TURN_TIMEOUT = 600  # Conservative wall-clock reservation age limit, not process-liveness detection.
+
 
 def initialize(db):
     db.execute("""CREATE TABLE IF NOT EXISTS teams(
@@ -18,18 +20,44 @@ def initialize(db):
         started REAL, ended REAL, chars INTEGER, PRIMARY KEY(run,revision,actor))""")
 
 
-def config(ex, goal, calls, chars, manual, models):
+def roster_config(roster):
+    if not isinstance(roster, list) or not 2 <= len(roster) <= 6:
+        raise ValueError("roster must contain 2..6 peers")
+    seen = set()
+    result = []
+    for peer in roster:
+        protocol.exact(peer, "id", "host", "model")
+        if (not isinstance(peer["id"], str) or not protocol.PEER_ID.fullmatch(peer["id"])
+                or peer["id"] in seen):
+            raise ValueError("peer IDs must be unique lowercase identifiers (1..48 characters)")
+        if (peer["host"] not in ("codex", "antigravity") or not isinstance(peer["model"], str)
+                or not hosts._MODEL.fullmatch(peer["model"])):
+            raise ValueError("each peer needs a supported host and exact model")
+        seen.add(peer["id"])
+        result.append(dict(peer))
+    return result
+
+
+def config(ex, goal, calls, chars, manual, models=None, *, roster=None):
     protocol.start(goal)
     if type(calls) is not int or not 1 <= calls <= 40 or type(chars) is not int or not 1 <= chars <= 4000000:
         raise ValueError("calls must be 1..40 and chars 1..4000000")
-    if set(models) != set(protocol.PEERS) or not all(hosts._MODEL.fullmatch(v) for v in models.values()):
+    if roster is not None:
+        roster = roster_config(roster)
+        if models is not None:
+            raise ValueError("use roster models instead of legacy host models")
+        return digest([str(ex.database), goal, calls, chars, manual, "roster-v1", roster])
+    if (not isinstance(models, dict) or set(models) != set(protocol.PEERS)
+            or not all(isinstance(v, str) and hosts._MODEL.fullmatch(v) for v in models.values())):
         raise ValueError("two exact host models required")
     return digest([str(ex.database), goal, calls, chars, manual, models])
 
 
-def create(ex, goal, calls, chars, models, *, manual=False):
-    key = config(ex, goal, calls, chars, manual, models)
-    board = dict(protocol.start(goal), models=models if not manual else {})
+def create(ex, goal, calls, chars, models=None, *, manual=False, roster=None):
+    key = config(ex, goal, calls, chars, manual, models, roster=roster)
+    roster = roster_config(roster) if roster is not None else None
+    board = dict(protocol.start(goal, roster), models=(
+        {p["id"]: p["model"] for p in roster} if roster else models if not manual else {}))
     ident = uuid.uuid4().hex
     with ex.connect() as db:
         db.execute("BEGIN IMMEDIATE")
@@ -51,10 +79,22 @@ def _turns(db, ident, rev):
         "SELECT * FROM team_turns WHERE run=? AND revision=?", (ident, rev))}
 
 
-def read(ex, ident, actor=None, revision=None):
+def _bound_actor(board, actor, host):
+    """Resolve the bound identity in the board's transaction; aliases apply only to rosters."""
+    if host is not None:
+        if "roster" not in board:
+            return host  # Legacy peers remain the original --agent, never a roster alias.
+        peer = next((p for p in board["roster"] if p["id"] == actor), None)
+        if peer is None or peer["host"] != host:
+            raise ValueError("bound peer/host does not match the frozen roster")
+    return actor
+
+
+def read(ex, ident, actor=None, revision=None, *, host=None):
     with ex.connect() as db:
         db.execute("BEGIN")
         board, manual, quota = _load(db, ident)
+        actor = _bound_actor(board, actor, host)
         quota.pop("fingerprint")
         turns = _turns(db, ident, board["revision"])
         available = [a for a in protocol.pending(board) if a not in turns]
@@ -62,6 +102,12 @@ def read(ex, ident, actor=None, revision=None):
             FROM team_turns WHERE run=? ORDER BY revision,actor""", (ident,))]
         result = dict(run=ident, board=board, manual=manual, budget=quota, turns=log,
                       pending=available, acceptance="peer review only")
+        if "roster" in board:
+            result["turn_timeout_seconds"] = TURN_TIMEOUT
+            result["blocked"] = [a for a, row in turns.items() if row["status"] in ("running", "uncertain")]
+            if board["phase"] == "needs_operator":
+                result["interrupted_answers"] = {a: json.loads(r["answer"]) for a, r in turns.items()
+                                                 if r["answer"] and r["status"] != "done"}
         if revision is not None:
             if type(revision) is not int or not 0 < revision < board["revision"]:
                 raise ValueError("expected an already published round")
@@ -69,7 +115,7 @@ def read(ex, ident, actor=None, revision=None):
                                       for a, r in _turns(db, ident, revision).items()}
         if manual and actor in available and quota["state"] == "active":
             result["turn"] = protocol.prompt(board, actor)
-            result["format"] = protocol.SCHEMAS[board["phase"]]
+            result["format"] = protocol.schema(board)
         return result
 
 
@@ -82,6 +128,8 @@ def recent(ex):
 
 
 def _publish(db, ident, board):
+    if not protocol.pending(board):
+        return False
     rows = _turns(db, ident, board["revision"])
     if not all(a in rows and rows[a]["status"] == "staged" for a in protocol.pending(board)):
         return False
@@ -95,6 +143,9 @@ def _publish(db, ident, board):
 
 
 def _record(db, ident, board, actor, answer):
+    current, _, _ = _load(db, ident)
+    if current["revision"] != board["revision"] or current["phase"] != board["phase"]:
+        raise ValueError("turn interrupted or no longer current")
     protocol.check(board, actor, answer)
     if not db.execute("""UPDATE team_turns SET status='staged',answer=?,ended=?
             WHERE run=? AND revision=? AND actor=? AND status='running'""",
@@ -114,11 +165,12 @@ def _reserve(db, ident, board, actor):
         VALUES(?,?,?,?,'running',?,?)""", (ident, board["revision"], actor, board["phase"], time.time(), size))
 
 
-def submit(ex, ident, actor, revision, answer):
+def submit(ex, ident, actor, revision, answer, *, host=None):
     """Bound external agents may only contribute to explicitly manual projects."""
     with ex.connect() as db:
         db.execute("BEGIN IMMEDIATE")
         board, manual, quota = _load(db, ident)
+        actor = _bound_actor(board, actor, host)
         if (not manual or quota["state"] != "active" or type(revision) is not int
                 or revision != board["revision"] or actor in _turns(db, ident, revision)):
             raise ValueError("manual turn unavailable")
@@ -129,12 +181,44 @@ def submit(ex, ident, actor, revision, answer):
         return dict(published=published, revision=board["revision"], phase=board["phase"])
 
 
+def _halt(db, ident, board, code, **detail):
+    if board["phase"] not in ("peer_reviewed", "needs_operator"):
+        protocol.escalate(board, code, **detail)
+        db.execute("UPDATE teams SET board=? WHERE id=?", (encoded(board), ident))
+        db.execute("UPDATE schedules SET state='finished' WHERE id=? AND state IN ('active','paused')", (ident,))
+        db.execute("""UPDATE team_turns SET status='uncertain',ended=?
+            WHERE run=? AND status='running'""", (time.time(), ident))
+
+
+def unavailable(ex, ident, actor, reason, *, leaving=False, host=None):
+    """Explicit departure or operator report; never changes the approved roster or models."""
+    protocol.validated(reason, 1500)
+    with ex.connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        board, manual, _ = _load(db, ident)
+        if "roster" not in board or actor not in protocol.members(board):
+            raise ValueError("peer is not in an opt-in roster")
+        if leaving and not manual:
+            raise ValueError("bound peers may leave only manual runs")
+        _bound_actor(board, actor, host)
+        if board["availability"][actor] != "joined":
+            raise ValueError("peer already left or is unavailable")
+        action = "left" if leaving else "unavailable"
+        board["availability"][actor] = action
+        board["membership"].append(dict(peer=actor, action=action, reason=reason, revision=board["revision"]))
+        missing_review = board["phase"] == "review" and actor in protocol.pending(board)
+        code = "missing_reviewer" if missing_review else "peer_" + action
+        _halt(db, ident, board, code, peer=actor, reason=reason)
+        db.execute("UPDATE teams SET board=? WHERE id=?", (encoded(board), ident))
+    return read(ex, ident)
+
+
 def _invoke(ex, ident, board, actor, respond):
     try:
         with ex.connect() as db:
             if schedules.details(db, ident)["state"] != "active":
                 raise ValueError("approval changed before launch")
-        answer = respond(protocol.prompt(board, actor), protocol.SCHEMAS[board["phase"]])
+        answer = respond(protocol.prompt(board, actor), protocol.schema(board))
         with ex.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             if schedules.details(db, ident)["state"] not in ("active", "paused"):
@@ -142,22 +226,30 @@ def _invoke(ex, ident, board, actor, respond):
             _record(db, ident, board, actor, answer)
     except Exception:
         with ex.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
             db.execute("""UPDATE team_turns SET status='uncertain',ended=?
                 WHERE run=? AND revision=? AND actor=? AND status='running'""",
                 (time.time(), ident, board["revision"], actor))
+            if "roster" in board:
+                current, _, _ = _load(db, ident)
+                _halt(db, ident, current, "uncertain_turn", peer=actor)
         raise
 
 
-def run(ex, ident, goal, calls, chars, models, *, factory=hosts.team_responder, emit=None):
+def run(ex, ident, goal, calls, chars, models=None, *, roster=None, factory=hosts.team_responder, emit=None):
     """Resume only with the same operator-approved inputs. Never resubmit an uncertain call."""
-    key = config(ex, goal, calls, chars, False, models)
+    key = config(ex, goal, calls, chars, False, models, roster=roster)
+    roster = roster_config(roster) if roster is not None else None
+    expected_models = {p["id"]: p["model"] for p in roster} if roster else models
+    endpoints = {p["id"]: p["host"] for p in roster} if roster else {a: a for a in protocol.PEERS}
     clients = {}
-    with ThreadPoolExecutor(max_workers=2) as pool:
+    with ThreadPoolExecutor(max_workers=len(endpoints)) as pool:
         while True:
             with ex.connect() as db:
                 db.execute("BEGIN IMMEDIATE")
                 board, manual, quota = _load(db, ident)
-                if manual or key != quota["fingerprint"] or board["goal"] != goal or board["models"] != models:
+                if (manual or key != quota["fingerprint"] or board["goal"] != goal
+                        or board["models"] != expected_models or board.get("roster") != roster):
                     raise ValueError("operator inputs differ from approval")
                 if quota["state"] != "active":
                     break
@@ -165,6 +257,13 @@ def run(ex, ident, goal, calls, chars, models, *, factory=hosts.team_responder, 
                 if rows:
                     if _publish(db, ident, board):
                         continue
+                    if roster:
+                        # Age fences uncertain reservations conservatively, even if a host is still
+                        # alive (or wall time jumped forward). Never infer death or replay a call.
+                        blocked = [a for a, r in rows.items() if r["status"] == "uncertain"
+                                   or r["status"] == "running" and r["started"] + TURN_TIMEOUT <= time.time()]
+                        if blocked:
+                            _halt(db, ident, board, "uncertain_turn", peers=blocked)
                     # Another process owns this round, or the provider outcome is unknown.
                     break
                 actors = protocol.pending(board)
@@ -181,7 +280,21 @@ def run(ex, ident, goal, calls, chars, models, *, factory=hosts.team_responder, 
             if not dispatch:
                 for actor in actors:
                     if actor not in clients:
-                        clients[actor] = factory(ex.project, actor, models[actor])
+                        try:
+                            clients[actor] = factory(ex.project, endpoints[actor], expected_models[actor])
+                        except Exception:
+                            if roster:
+                                with ex.connect() as db:
+                                    db.execute("BEGIN IMMEDIATE")
+                                    current, _, approval = _load(db, ident)
+                                    # Initialization owns no reservation. A stale failure cannot
+                                    # terminate a newer round or a round reserved by another runner.
+                                    if (approval["state"] == "active"
+                                            and current["revision"] == board["revision"]
+                                            and current["phase"] == board["phase"]
+                                            and not _turns(db, ident, current["revision"])):
+                                        _halt(db, ident, current, "host_unavailable", peer=actor)
+                            raise
                 continue
             if emit:
                 emit(dict(run=ident, revision=board["revision"], phase=board["phase"], agents=actors))

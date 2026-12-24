@@ -290,3 +290,6 @@ hl direction ttl-fix --plan ttl.py --plan test.py
 [查看订阅与多任务调度指南](docs/peers.zh-CN.md)。默认不调用模型。可按话题授权共享上下文、限制并发和调用次数，通过守护进程恢复已暂存的结果。
 
 [查看自主协作指南](docs/team.zh-CN.md)。使用 `hl team` 从目标与预算开始拆分、协商认领、交换证据并处理分歧。
+
+可选 `--roster examples/team-roster.json` 使用 2–6 个冻结的 peer ID 与显式宿主/型号；
+默认双端流程保持兼容。运行 `python -X utf8 examples/team_roster_demo.py` 可离线复现三方协作。

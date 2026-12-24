@@ -189,6 +189,10 @@ hl --project . team-status --run <ID>
 
 Manual mode launches no model. Two bound MCP clients advance the run with `team_read` and `team_submit`. **Automatic mode sends the goal and shared work to both model providers and consumes quota.** Check `hl --project . discover` first, then drop `--manual`. Call and input limits cap usage, not cost. Validate the output independently after peer review.
 
+Opt in to [a frozen roster of 2–6 peer IDs](docs/team-roster.en.md) with `--roster examples/team-roster.json`.
+Each peer has an explicit supported host/model; shared limits, independent reviews and operator-handled departures apply.
+Run `python -X utf8 examples/team_roster_demo.py` for a three-peer offline example with zero provider calls.
+
 In one fictional fulfillment project, Antigravity claimed allocation and Codex claimed reporting. They exchanged worked examples and reviewed each other's queries. An independent checker matched all 420 view comparisons across 105 datasets. [Run, pause and review a project](https://github.com/Klika-Wong/handoff-ledger-mcp/blob/main/docs/peers.en.md#peer-projects)
 
 ## Run from source

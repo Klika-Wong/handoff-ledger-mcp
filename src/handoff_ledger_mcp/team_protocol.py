@@ -1,4 +1,4 @@
-"""Two equal peers negotiate a partition, produce independent work and cross-review exact versions."""
+"""Bounded peers partition work and cross-review exact versions; legacy pairs stay compatible."""
 from __future__ import annotations
 
 import re
@@ -7,6 +7,7 @@ from .exchange import validated
 from .peer_context import digest
 
 PEERS = ("codex", "antigravity")
+PEER_ID = re.compile(r"[a-z][a-z0-9_-]{0,47}")
 SCHEMAS = {
     "propose": """Design a complete partition of the goal into 2-5 independently producible,
 integrable deliverables. Use short lowercase ASCII IDs. Define exact interfaces, names, dependencies
@@ -34,16 +35,50 @@ only for a material defect, with a specific correction. One entry per required I
 {"reviews":[{"id":"a","quote":"exact excerpt","decision":"accept","reason":"..."}]}
 The decision must be accept or challenge.""",
 }
+ROSTER_SCHEMAS = {
+    "propose": """Design a complete partition into N..12 deliverables, where N is the roster size.
+Use short lowercase ASCII IDs. Define exact interfaces and integration order in contract.
+Claim a nonempty subset, leaving at least one task for every other peer. In request suggest a
+disjoint allocation to the other peer IDs. Do not produce artifacts yet.
+{"contract":"...","tasks":[{"id":"a","work":"...","accept":"..."}],
+"claim":["a"],"request":"specific collaboration request naming peer IDs"}""",
+    "claim": """Inspect the proposal and the proposer's claim. Claim a nonempty subset of remaining
+task IDs, coordinating with the suggested allocation so every peer has work and every task has
+exactly one owner. Do not claim the proposer's tasks. An overlap, gap or alternative contract stops
+the run for the operator; there is no silent reassignment. Use alternative="" if the contract is sound.
+{"claim":["b"],"request":"specific collaboration request","alternative":""}""",
+}
 
 
 def other(actor):
     return PEERS[1-PEERS.index(actor)]
 
 
-def start(goal):
+def members(state):
+    return [p["id"] for p in state["roster"]] if "roster" in state else list(PEERS)
+
+
+def schema(state):
+    phase = state["phase"]
+    if "roster" in state and phase in ROSTER_SCHEMAS:
+        return ROSTER_SCHEMAS[phase]
+    return SCHEMAS[phase]
+
+
+def escalate(state, code, **detail):
+    state.update(phase="needs_operator", required={}, escalation=dict(code=code, **detail))
+
+
+def start(goal, roster=None):
     validated(goal, 8000)
-    return dict(goal=goal, proposer=PEERS[int(digest(goal)[0], 16) % 2], phase="propose",
-                revision=1, tasks=[], requests=[], ownership={}, work={}, reviews=[], required={})
+    peers = [p["id"] for p in roster] if roster is not None else PEERS
+    state = dict(goal=goal, proposer=peers[int(digest(goal)[0], 16) % len(peers)], phase="propose",
+                 revision=1, tasks=[], requests=[], ownership={}, work={}, reviews=[], required={})
+    if roster is not None:
+        state.update(protocol="roster-v1", roster=roster,
+                     availability={a: "joined" for a in peers},
+                     membership=[dict(peer=a, action="joined", revision=1) for a in peers])
+    return state
 
 
 def pending(state):
@@ -52,6 +87,8 @@ def pending(state):
         return [state["proposer"]]
     if phase == "negotiate":
         return [other(state["proposer"])]
+    if phase == "claim":
+        return [a for a in members(state) if a != state["proposer"]]
     return list(state["required"]) if phase in ("build", "review") else []
 
 
@@ -59,9 +96,14 @@ def prompt(state, actor):
     if actor not in pending(state):
         raise ValueError("no pending turn for this peer")
     phase = state["phase"]
-    return dict(operator_goal=state["goal"], you=actor, peer=other(actor), phase=phase,
-                required=state["required"].get(actor, []),
-                board={k: v for k, v in state.items() if k not in ("goal", "phase", "required")})
+    packet = dict(operator_goal=state["goal"], you=actor, phase=phase,
+                  required=state["required"].get(actor, []),
+                  board={k: v for k, v in state.items() if k not in ("goal", "phase", "required")})
+    if "roster" in state:
+        packet["peers"] = [a for a in members(state) if a != actor]
+    else:
+        packet["peer"] = other(actor)
+    return packet
 
 
 def exact(obj, *keys):
@@ -83,8 +125,9 @@ def check(state, actor, reply):
         exact(reply, "tasks", "contract", "claim", "request")
         validated(reply["contract"], 5000)
         tasks = reply["tasks"]
-        if not isinstance(tasks, list) or not 2 <= len(tasks) <= 5:
-            raise ValueError("expected 2..5 deliverables")
+        low, high = (len(members(state)), 12) if "roster" in state else (2, 5)
+        if not isinstance(tasks, list) or not low <= len(tasks) <= high:
+            raise ValueError(f"expected {low}..{high} deliverables")
         ids = set()
         for task in tasks:
             exact(task, "id", "work", "accept")
@@ -95,8 +138,10 @@ def check(state, actor, reply):
             validated(task["work"], 1500)
             validated(task["accept"], 1500)
         subset(reply["claim"], ids)
+        if "roster" in state and len(ids) - len(reply["claim"]) < low - 1:
+            raise ValueError("leave at least one deliverable for each other peer")
         validated(reply["request"], 2000)
-    elif phase == "negotiate":
+    elif phase in ("negotiate", "claim"):
         exact(reply, "claim", "request", "alternative")
         subset(reply["claim"], {t["id"] for t in state["tasks"]})
         validated(reply["request"], 2000)
@@ -145,6 +190,47 @@ def assign(state):
     state["required"] = {a: [k for k, v in state["ownership"].items() if v == a] for a in PEERS}
 
 
+def roster_claims(state, answers):
+    """Publish a complete disjoint allocation, or preserve all proposals for the operator."""
+    for actor in pending(state):
+        state["requests"].append(dict(author=actor, to=[a for a in members(state) if a != actor],
+                                      **answers[actor]))
+    ownership = {}
+    conflicts = []
+    for request in state["requests"]:
+        for key in request["claim"]:
+            if key in ownership:
+                conflicts.append(key)
+            else:
+                ownership[key] = request["author"]
+    gaps = sorted({t["id"] for t in state["tasks"]} - ownership.keys())
+    if conflicts:
+        escalate(state, "conflicting_claims", tasks=sorted(set(conflicts)))
+    elif gaps:
+        escalate(state, "unclaimed_tasks", tasks=gaps)
+    elif any(r.get("alternative") for r in state["requests"]):
+        escalate(state, "contract_dispute")
+    else:
+        state.update(ownership=ownership, phase="build",
+                     required={a: [k for k, owner in ownership.items() if owner == a]
+                               for a in members(state)})
+
+
+def reviewers(state):
+    peers = members(state)
+    if "roster" not in state:
+        return {a: [k for k, owner in state["ownership"].items() if owner != a] for a in peers}
+    # One independent reviewer per task, fixed by roster order. Never replace a missing peer.
+    result = {}
+    for key, owner in state["ownership"].items():
+        reviewer = peers[(peers.index(owner) + 1) % len(peers)]
+        if reviewer == owner or state["availability"].get(reviewer) != "joined":
+            escalate(state, "missing_reviewer", peer=reviewer, task=key)
+            return None
+        result.setdefault(reviewer, []).append(key)
+    return result
+
+
 def advance(state, answers):
     """Apply a whole round to a private snapshot, never partially publish a parallel batch."""
     if set(answers) != set(pending(state)) or not answers:
@@ -152,7 +238,15 @@ def advance(state, answers):
     for actor, reply in answers.items():
         check(state, actor, reply)
     phase = state["phase"]
-    if phase in ("propose", "negotiate"):
+    if "roster" in state and phase == "propose":
+        reply = answers[state["proposer"]]
+        state["requests"].append(dict(author=state["proposer"],
+                                      to=[a for a in members(state) if a != state["proposer"]],
+                                      claim=reply["claim"], request=reply["request"]))
+        state.update(tasks=reply["tasks"], contract=reply["contract"], phase="claim")
+    elif phase == "claim":
+        roster_claims(state, answers)
+    elif phase in ("propose", "negotiate"):
         actor, reply = next(iter(answers.items()))
         state["requests"].append(dict(author=actor, to=other(actor), claim=reply["claim"],
                                       request=reply["request"]))
@@ -178,8 +272,9 @@ def advance(state, answers):
                 key = item["id"]
                 version = state["work"].get(key, {}).get("version", 0) + 1
                 state["work"][key] = dict(item, author=actor, version=version, digest=digest(item))
-        reviews = {a: [k for k, owner in state["ownership"].items() if owner != a] for a in PEERS}
-        state.update(phase="review", required=reviews)
+        reviews = reviewers(state)
+        if reviews is not None:
+            state.update(phase="review", required=reviews)
     else:
         disputed = {}
         for actor, reply in answers.items():
@@ -195,6 +290,9 @@ def advance(state, answers):
             state.update(phase="build", required=disputed)
             if any(state["work"][k]["version"] >= 3 for keys in disputed.values() for k in keys):
                 state.update(phase="needs_operator", required={})
+                if "roster" in state:
+                    escalate(state, "repeated_dispute",
+                             tasks=sorted(k for keys in disputed.values() for k in keys))
         else:
             state.update(phase="peer_reviewed", required={})
     state["revision"] += 1
