@@ -307,6 +307,43 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
 
     sub.add_parser("doctor", help="Check local prerequisites and test two MCP processes in a disposable Git project")
+    sub.add_parser("discover", help="List installed host models and active project listeners")
+    group = sub.add_parser("team", help="Start a bounded project from a goal and a budget")
+    group.add_argument("--goal", required=True)
+    group.add_argument("--calls", required=True, type=int)
+    group.add_argument("--chars", type=int, default=300000)
+    group.add_argument("--codex-model", default="gpt-6-astra")
+    group.add_argument("--antigravity-model", default="gemini-4-neon-high")
+    group.add_argument("--manual", action="store_true", help="Use bound MCP clients without launching hosts")
+    group.add_argument("--resume", help="Existing automatic run with identical inputs")
+    inspect = sub.add_parser("team-status", help="View team claims, artifacts, reviews and remaining budget")
+    inspect.add_argument("--run", required=True)
+    inspect.add_argument("--revision", type=int)
+    p_watch = sub.add_parser("watch", help="Stream local topic notifications without model calls")
+    p_watch.add_argument("--topic", required=True)
+    p_watch.add_argument("--since-revision", type=int, default=0)
+    p_watch.add_argument("--after-seq", type=int, default=0)
+    p_watch.add_argument("--idle", type=int, default=60, help="Exit after this many quiet seconds")
+    p_listen = sub.add_parser("listen", help="Opt in to sending one topic to a local model CLI")
+    for name in ("authorize", "supervise", "guard", "control"):
+        subcommand = sub.add_parser(name, help="Manage operator-approved local peer schedules")
+        if name != "control":
+            subcommand.add_argument("--plan", required=True, help="Trusted operator-owned JSON plan")
+        if name != "authorize":
+            subcommand.add_argument("--approval", required=True)
+        if name == "control":
+            subcommand.add_argument("--action", choices=("status", "pause", "resume", "revoke"),
+                                    default="status")
+        if name in ("supervise", "guard"):
+            subcommand.add_argument("--idle", type=int, help="Optional idle timeout in seconds")
+    p_listen.add_argument("--context", choices=("head", "task", "shared"), default="head")
+    p_listen.add_argument("--topic", required=True)
+    p_listen.add_argument("--host", choices=("codex", "antigravity"), required=True)
+    p_listen.add_argument("--model", required=True)
+    p_listen.add_argument("--brief", required=True, help="Fixed operator instructions, never read from the task")
+    p_listen.add_argument("--limit", type=int, default=1, help="Maximum dispatch attempts, stop on error")
+    p_listen.add_argument("--idle", type=int, default=60, help="Seconds to wait between notifications")
+    p_listen.add_argument("--follow-up", action="store_true", help="Also review first-hop replies once")
     p_serve = sub.add_parser("serve", help="Run the stdio MCP server for an AI coding client")
     p_serve.add_argument(
         "--agent",
@@ -541,7 +578,74 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(result, ensure_ascii=False, indent=2))
             return 0
 
-        if args.command == "status":
+        if args.command in ("team", "team-status"):
+            from . import team
+            if args.command == "team-status":
+                print(json.dumps(team.read(exchange, args.run, revision=args.revision), ensure_ascii=False))
+                return 0
+            models = dict(codex=args.codex_model, antigravity=args.antigravity_model)
+            if args.manual and args.resume:
+                raise ValueError("manual teams continue via MCP")
+            inputs = (args.goal, args.calls, args.chars, models)
+            ident = args.resume or team.create(exchange, *inputs, manual=args.manual)
+            def report(item):
+                print(json.dumps(item, ensure_ascii=False), flush=True)
+            report(dict(run=ident))
+            if args.manual:
+                return 0
+            result = team.run(exchange, ident, *inputs, emit=report)
+            report(result)
+            return 0 if result["board"]["phase"] == "peer_reviewed" else 3
+
+        if args.command == "watch":
+            from .peers import watch
+
+            for item in watch(exchange, args.topic, args.since_revision, args.after_seq, args.idle):
+                print(json.dumps(item, ensure_ascii=False), flush=True)
+            return 0
+
+        if args.command in ("authorize", "control", "supervise", "guard", "listen"):
+            from . import schedules
+
+            def emit(item):
+                print(json.dumps(item, ensure_ascii=False), flush=True)
+
+            if args.command == "control":
+                emit(schedules.control(exchange, args.approval, args.action))
+                return 0
+            transient = args.command == "listen"
+            if transient:
+                plan = dict(calls=args.limit, chars=12000000, ttl=604800, parallel=1, routes=[
+                    dict(topic=args.topic, host=args.host, model=args.model, brief=args.brief,
+                         limit=args.limit, follow_up=args.follow_up, context=args.context)])
+            else:
+                with open(args.plan, encoding="utf-8-sig") as stream:
+                    content = stream.read(256001)
+                    if len(content) > 256000:
+                        raise ValueError("plan too large")
+                    plan = json.loads(content)
+            if args.command == "authorize":
+                emit(dict(approval=schedules.authorize(exchange, plan)))
+                return 0
+            ident = schedules.authorize(exchange, plan, transient=True) if transient else args.approval
+            try:
+                if args.command == "guard":
+                    result = schedules.guard(exchange, plan, ident, idle=args.idle)
+                else:
+                    result = schedules.supervise(exchange, plan, ident, idle=args.idle, emit=emit)
+                emit(result)
+                return int(bool(result["errors"] or any(result["jobs"].get(k) for k in
+                            ("uncertain", "blocked", "budget", "conflict"))))
+            finally:
+                if transient:
+                    schedules.control(exchange, ident, "revoke")
+        if args.command == "discover":
+            from . import hosts, peers
+
+            result = dict(hosts=[hosts.catalog(exchange.project, name)
+                                 for name in ("codex", "antigravity")],
+                          **peers.presence(exchange))
+        elif args.command == "status":
             result = dict(
                 project=str(exchange.project),
                 handoffs=exchange.list_handoffs(),
@@ -609,8 +713,9 @@ def main(argv: list[str] | None = None) -> int:
                 raise ConnectorError("checkpoint JSON exceeds 128000 characters")
             data = json.loads(raw)
             keys = {"summary", "files", "progress", "checks", "expected_fingerprint",
-                    "direction_revision", "proposal"}
-            if not isinstance(data, dict) or set(data) - keys or not isinstance(data.get("summary"), str):
+                    "direction_revision", "proposal", "memory_refs", "append", "restore_revision"}
+            if not isinstance(data, dict) or set(data) - keys or (
+                    not isinstance(data.get("summary"), str) and data.get("restore_revision") is None):
                 raise ConnectorError("expected checkpoint summary and known optional fields")
             result = exchange.task_handoff(args.topic, revision=args.revision, author=args.agent, **data)
         elif args.command == "resume":

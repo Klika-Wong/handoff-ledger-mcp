@@ -2,6 +2,7 @@
 
 from .context_routes import ContextRouteError
 from .evidence import verify_manifest
+from .integrity import provenance
 from .exchange import ConnectorError, Exchange
 
 _NEXT = {
@@ -44,6 +45,7 @@ def resume(exchange: Exchange, task_id: str) -> dict:
         next_action=_NEXT[state],
         warnings=[],
     )
+    result.update(provenance(note))
     # Share the current operator record without clipping it to a preview or mixing
     # it with the worker's statements. Check commands stay in the full handoff.
     if "direction" in note:
@@ -91,10 +93,15 @@ def resume(exchange: Exchange, task_id: str) -> dict:
         ("independent_evidence", (task.get("review") or {}).get("independent_evidence")),
     ):
         if value:
+            if name == "summary":
+                result[name] = value
+                if len(value) > 600:
+                    result.update(summary_tool="task_handoff", summary_truncated=False)
+                continue
             result[name] = value[:600]
             if len(value) > 600:
                 result[name + "_truncated"] = True
-                result[name + "_tool"] = "task_handoff" if name == "summary" else "task_get"
+                result[name + "_tool"] = "task_get"
     if task.get("result"):
         result["submission_matches"] = verify_manifest(
             exchange.project, task["result"]["manifest"]

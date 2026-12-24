@@ -10,6 +10,10 @@ Claude Code 做到一半，换 Codex 接手，不用从头再讲一遍。上一�
 
 Handoff Ledger 是一个本地 MCP 服务。多个助手在**同一个 Git 工作目录**里共用任务、项目上下文和验收记录。日常交接写一条摘要，重要改动由你批准范围、检查交付。
 
+**从一个目标开始双端协作**　Codex 和反重力可以协商分工、认领子任务、交换证据并交叉复核。你设定目标和预算，双方无法解决的分歧交给你。
+
+[试用双端协作](#从目标到交叉复核) · [订阅与离线恢复](docs/peers.zh-CN.md) · [独立追读与并发追加](README.zh-CN.md#两个助手如何独立跟进同一任务)
+
 [![CI](https://github.com/Klika-Wong/handoff-ledger-mcp/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Klika-Wong/handoff-ledger-mcp/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/handoff-ledger-mcp)](https://pypi.org/project/handoff-ledger-mcp/)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-176B55)](https://github.com/Klika-Wong/handoff-ledger-mcp/blob/main/pyproject.toml)
@@ -26,6 +30,20 @@ Handoff Ledger 是一个本地 MCP 服务。多个助手在**同一个 Git 工�
 ![同一条交接中，src/auth.py 已变，测试文件未变](docs/readme/walkthrough.gif)
 
 *约 10 秒。根据本地演示脚本的真实输出制作，两个 MCP 进程共用一个临时 Git 仓库，无需 AI 账号。*
+
+## 从目标到交叉复核
+
+以下功能随仓库源码提供，PyPI 0.4.0 尚未包含。按[快速开始](#快速开始)在独立虚拟环境安装源码，然后进入可信的空白测试目录。先试手动模式，不会启动模型。
+
+```sh
+hl --project . team --manual --goal "设计库存分配查询，给出缺货与跨仓拆单的验收样例" --calls 10
+```
+
+命令返回一个 `run` 编号。用 `hl --project . team-status --run ID` 查看协作板，把 `ID` 换成该编号。手动模式由两个绑定的 MCP 客户端通过 `team_read` 和 `team_submit` 推进。
+
+**自动模式会把目标和本轮共享内容发送给两端模型并消耗额度。** 先用 `hl --project . discover` 核对宿主和型号，确认后去掉 `--manual` 创建新的自动任务。调用次数与输入字符上限不能代替费用上限。双方通过复核后，仍需独立验收产物。
+
+一次虚构多仓订单测试中，反重力认领分配引擎，Codex 认领报表。双方交换样例并复核了对方的查询。独立验收程序对 105 组数据做了 420 次视图比对，全部一致。[查看运行、暂停和争议处理方法](docs/team.zh-CN.md)
 
 ## 我们的愿景
 

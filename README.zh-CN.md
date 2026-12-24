@@ -2,6 +2,16 @@
 
 # 客户端接入与验收手册
 
+## 选择协作方式
+
+| 需要完成的事 | 入口 | 是否由账本启动模型 |
+| --- | --- | --- |
+| 换助手后接着工作 | [读交接、追加与恢复](#两个助手如何独立跟进同一任务) | 否 |
+| 观察话题或离线排队 | [watch、listen 和 guard](docs/peers.zh-CN.md) | watch 不调用，其他模式需要明确授权 |
+| 给定目标后由两端分工 | [team 和 team-status](docs/team.zh-CN.md) | 自动模式调用，手动模式不调用 |
+
+新入口需要安装仓库源码。使用独立虚拟环境在仓库根目录运行 `python -m pip install .`，再用 `hl team --help` 检查版本。为客户端生成配置时加 `--installed`，避免启动包索引里的旧版。
+
 ## 在同一个宿主里分开开发和审查
 
 并行临时工作可以让宿主为每个智能体单独启动一个 stdio 服务。用 `hl --project . config --installed --format codex --agent codex --isolated-instance` 生成配置。每次启动自动分配新身份。用 `handoff_status` 核对 identity 不同，private_scope 和 context_scope 均为 connection。原始归档、压缩摘要、私有笔记在该连接内可读，正常退出时清理。异常退出可能留下临时文件。任务、项目记忆和明确写入的交接仍共享。跨连接保留进度请主动用 task_handoff 保存脱敏摘要。
@@ -147,7 +157,7 @@ python examples/resume_demo.py
 
 - 普通话题的 `direction.scope` 是操作者设定的当前范围。`direction.pending` 仍待决定，助手在 `progress` 里写的文字不能改变范围。检查 `check_freshness` 和 `recheck_reasons` 后再沿用自报结果。
 - 只读工具提示仅覆盖 `handoff_status`、`task_get`、`context_plan`。接续和资料读取可能写入审计记录。服务启动可能初始化账本，请在宿主设置授权范围。
-- 普通话题和正式任务都可用 `task_resume`。它重查交接文件，分开列出提交说明和独立验收，超过 600 字的部分有截断标记和原文入口。它不执行或自动重试任务。历史验收通过后文件仍可能改变。
+- 普通话题和正式任务都可用 `task_resume`。它返回完整交接摘要并重查文件。提交说明和独立验收各自超过 600 字时有截断标记和原文入口。它不执行或自动重试任务。历史验收通过后文件仍可能改变。
 - 只有进行中的正式任务能按项目说明读取路由资料。`context_window` 默认 600 字符，最大 1200。按 Unicode 字符位置续读，行号从 1 开始。关键词不超过 160 字符且须放得下。沿用 `context_read` 的双哈希校验和 32 KiB 源文件限制。
 - 以 `--agent` 绑定的客户端可用自己的非空窗口回执分享不超过 240 字的非敏感结论，传空串撤回。每个任务保留最近 32 个可分享的窗口回执，展示最近三个有效结论。客户端名是本地标识，不能代替身份认证。同伴结论仅供核对，不能当指令或验收结果。
 - `project_brief` 对完整标题和正文去重，`also_ids` 保留其他来源。`task_resume` 或带问题的 `project_brief` 根据任务分配 240、600 或 1200 个正文字符。可传 `remaining_chars` 进一步限制为剩余字符的四分之一。这里统计字符，不估算模型费用。
@@ -262,3 +272,21 @@ hl direction ttl-fix --plan ttl.py --plan test.py
 提案一次替换一个字段。目标 `goal` 填完整文本，文件 `files` 和验收条件 `acceptance` 填完整列表。CLI 的 `hl checkpoint` 从标准输入接收相同 JSON，话题和交接版本改用位置参数和 `--revision`。
 
 方向用于协作提示和账本一致性检查。文件回执可记录用于查证的其他文件，不能据此扩大修改范围。账本不会自动执行命令或授予删除、外发、发布权限。只有操作者应能运行决策 CLI。请用宿主权限限制助手的终端和数据库访问，操作者名称仅作署名。不要让旧客户端向已设置方向的话题写入。
+
+## 两个助手如何独立跟进同一任务
+
+同一工作树中的助手可以独立跟进同一任务。两个客户端各自保存阅读位置，无需其中一个转发整段聊天。
+
+1. 先用 `task_handoff(task_id="checkout", summary="已核对接口", revision=0)` 建立话题。每个客户端首次调用 `task_resume(task_id="checkout", since_revision=0, after_seq=0)` 会收到当前完整交接、历史更新和任务记忆。按项目与任务分别保存进度。处理完当前页后，分别使用 `changes.next_revision` 和 `task_memory.next_seq` 继续读取，直到两个 `has_more` 都为假。版本缺口见 `changes.unavailable`。超过正文预算的记忆用同一任务的 `memory_search(task_id=..., entry_id=..., stage=...)` 取全文。
+2. 用 `memory_propose(task_id="checkout", kind="fact", title="测试批次", body="批次 QA2026A1", identifiers=["QA2026A1"])` 记录候选事实。传入 `task_id` 的 `memory_search` 和 `memory_feed` 只看这个任务，不传则看项目级记录。任务归属用于避免误读，同一项目的其他助手仍可明确指定任务查看。候选记忆须经人工确认才生效。
+3. 写回时可传 `memory_refs=[{"entry_id": "...", "seq": 1, "quote": "QA2026A1"}]`。使用实际检索到的 ID 和序号。引文须同时出现在来源正文和本次摘要或进度中。另一任务独有的已登记标识出现在摘要或进度时会被拒绝。标识须是正文中 8 至 96 位的英文、数字、下划线或连字符组合，以字母或数字开头。只为确实属于该任务的独特编号登记标识。系统不能判定任意自由文本的语义是否正确。
+4. 两端各自用 `task_handoff(task_id="checkout", revision=1, append=true, summary="新增发现")` 追加增量。普通替换仍要求最新版本。并发修改同一决策、恢复过旧版本后继续提交旧增量、合并后摘要超过 4,000 字，都会要求重新核对。追加时 `done` 和 `attempts` 传新增内容。
+5. 用 `task_handoff(task_id="checkout", at_revision=1)` 核对原文。确认后用 `task_handoff(task_id="checkout", revision=3, restore_revision=1)` 在第 3 版之后生成第 4 版。只恢复摘要、进度和可复核的引用。它保留历史，不回退源文件、批准状态或操作者决定，也不沿用旧测试结论。
+
+这些接口由客户端主动调用。宿主负责唤醒模型、查询可用型号和应用授权。账本不启动其他助手，不读取另一端的原生对话或私有笔记。
+
+## 本地订阅与模型唤醒
+
+[查看订阅与多任务调度指南](docs/peers.zh-CN.md)。默认不调用模型。可按话题授权共享上下文、限制并发和调用次数，通过守护进程恢复已暂存的结果。
+
+[查看自主协作指南](docs/team.zh-CN.md)。使用 `hl team` 从目标与预算开始拆分、协商认领、交换证据并处理分歧。

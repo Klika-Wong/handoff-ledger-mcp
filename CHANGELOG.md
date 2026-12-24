@@ -1,5 +1,19 @@
 # Changelog · 版本记录
 
+## Unreleased · 开发中
+
+- 新增双端自主分工、协作请求、认领、证据复核和争议处置。
+- Add bounded peer projects with negotiated claims, cited reviews and dispute escalation.
+
+- 新增按计划授权、跨任务预算、离线排队、工作进程守护、分层上下文和暂存结果恢复。
+- Add plan-scoped quotas, offline queues, worker supervision, bounded shared context and durable reply recovery.
+
+- 新增本机宿主发现、话题通知和可选的双端唤醒。默认不启动模型。
+- Add local host discovery, topic notifications and bounded opt-in Codex / Antigravity listeners.
+
+- 完整交接摘要、按任务追读、记忆来源校验、并发追加和保留历史的恢复。已有客户端仍按版本检查替换写入。
+- Full handoff summaries, independent task catch-up, scoped citations, additive updates and forward-only recovery. Replacement writes still require the current revision.
+
 ## Handoff Ledger MCP 0.4.0
 
 - 新增 `--isolated-instance`，每个 stdio 进程使用独立的临时笔记和上下文。Windows 回执可核验同一目录的两种卷标识。
