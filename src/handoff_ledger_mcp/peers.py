@@ -252,9 +252,64 @@ class Listener:
             )
         return reply
 
+    def _reserve_more(self, revision, size, context_hash):
+        """Charge each continuation before dispatch, under the original approval."""
+        from .directions import read
+        from .integrity import snapshot
+        from .peer_context import MAX_TOTAL_INPUT_CHARS, digest, memory_block
+        with snapshot(self.exchange, self.context != "head", None,
+                      include_pins=True) as sources, self._write() as db:
+            self.renew(db)
+            if digest(memory_block(sources, self.topic, self.context)) != context_hash:
+                raise ValueError("shared memory changed before context continuation")
+            if read(db, self.topic) or not _eligible(db, self.topic):
+                raise ValueError("topic outside approved scope")
+            changed = db.execute("""UPDATE peer_deliveries SET input_chars=input_chars+?
+                WHERE owner=? AND revision=? AND status='running' AND input_chars+?<=?
+                AND revision=(SELECT revision FROM task_handoffs WHERE task_id=?)""",
+                (size, self.owner, revision, size, MAX_TOTAL_INPUT_CHARS, self.topic))
+            if not changed.rowcount:
+                raise ValueError("stale delivery or total input limit exceeded")
+            if self.plan and not schedules.reserve(db, self.plan, *self.key, size):
+                raise ValueError("context continuation budget exhausted or approval inactive")
+
+    def _respond(self, respond, packet, revision, memory_hash, initial_chars):
+        from .exchange import validated
+        from .peer_context import MAX_TOTAL_INPUT_CHARS, OmittedContextReader, encoded
+        # The model supplies only a reference and slice parameters, never scope,
+        # context mode, freshness guards or a replacement budget.
+        extra = packet.get("context", {})
+        refs = {item["ref"]: item for key in (
+            "omitted_memory_refs", "omitted_project_refs", "omitted_history_refs"
+        ) for item in extra.get(key, [])}
+        reader = None
+        while True:
+            answer = respond(packet)
+            if not isinstance(answer, dict):
+                return answer
+            if set(answer) != {"read_omitted"} or not isinstance(answer["read_omitted"], dict):
+                raise ValueError("expected summary or one read_omitted request")
+            request = answer["read_omitted"]
+            if (not {"ref"} <= set(request) <= {"ref", "cursor", "size", "query"}
+                    or not isinstance(request["ref"], str) or request["ref"] not in refs):
+                raise ValueError("omitted reference outside the delivered context")
+            if reader is None:
+                reader = OmittedContextReader(
+                    self.exchange, self.topic, mode=self.context, expected_revision=revision,
+                    expected_context_hash=memory_hash, initial_input_chars=initial_chars)
+            source = refs[request["ref"]]
+            page = reader.read(**request, expected_seq=source.get("seq"))
+            # Hosts are stateless: repeated packet data and previous pages count
+            # again on every invocation, not just the new slice.
+            packet = dict(packet, omitted_reads=[*packet.get("omitted_reads", []), page])
+            data = validated(encoded(packet), MAX_TOTAL_INPUT_CHARS)
+            size = len(data)
+            reader.charge_input(size - page["returned_chars"])
+            self._reserve_more(revision, size, memory_hash)
+
     def step(self, respond, *, prepare=None):
         from .exchange import validated
-        from .peer_context import context, digest, encoded
+        from .peer_context import HISTORY_KEYS, MAX_TOTAL_INPUT_CHARS, context, digest, encoded
         row = self._claim()
         if not row:
             return None
@@ -273,8 +328,8 @@ class Listener:
                 extra = context(self.exchange, self.topic, revision, self.context)
                 if extra:
                     packet["context"] = extra
-                data = validated(encoded(packet), 150000)
-                memory_hash = digest({k: v for k, v in extra.items() if k not in ("history", "omitted_history")})
+                data = validated(encoded(packet), MAX_TOTAL_INPUT_CHARS)
+                memory_hash = digest({k: v for k, v in extra.items() if k not in HISTORY_KEYS})
                 if prepare:
                     respond = prepare()
                 acquired = self._reserve(
@@ -283,7 +338,7 @@ class Listener:
                 )
                 if not acquired:
                     return None
-                raw_reply = respond(packet)
+                raw_reply = self._respond(respond, packet, revision, memory_hash, len(data))
                 if isinstance(raw_reply, token_budget.ReplyWithUsage):
                     reply = self._stage(revision, raw_reply.summary, usage=raw_reply.usage)
                 else:

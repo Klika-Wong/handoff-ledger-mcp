@@ -54,3 +54,21 @@ hl control --approval <ID> --action revoke
 - 追加额度会更新现有授权；重启仍使用原计划文件与原授权 ID。用 `python -X utf8 examples/token_budget_demo.py` 离线验证并发预留、重复答复、缺计量与未知结果。
 - `ttl` 从授权时开始计秒，最长 7 天。授权后产生的新事件可离线排队，同一话题只处理最新版本。`guard` 在前台守护工作进程，异常退出最多重启三次。`supervise` 适用于已有外部进程管理器的环境。停止整个守护进程不会撤权，重新运行原命令可继续。没有安装系统服务或开机启动项。
 - `staged` 表示模型答复已暂存，恢复只提交已有答复。版本冲突、记忆改变和撤权都会阻止旧答复写回。`uncertain` 表示缺少可提交的回执，需要核查宿主，不自动补发。`hl listen` 是临时授权，硬退出后租约过期即失效。需要跨重启恢复时用持久计划。
+
+### 超长上下文按需补读
+
+`task` / `shared` 的自动包会附带 `omitted_memory_refs`、`omitted_history_refs`，以及共享模式下的 `omitted_project_refs`。引用包含来源、精确范围、版本与省略原因，也覆盖压缩的历史和截断的项目置顶内容。每类引用最多 100 条；整数 `omitted_memory_refs_truncated`、`omitted_history_refs_truncated`、`omitted_project_refs_truncated` 分别统计未列出的额外来源引用数，也计入压缩或截断的来源。大于零表示引用覆盖不完整，监听器没有引用列表分页能力，不能补读未发出的引用。历史引用只在当前包的话题内解析。
+
+引用缺失时可在既有权限下手动按范围查阅：用 `task_resume(task_id="north", after_seq=0)`，沿 `task_memory.next_seq` 分页，再用 `memory_search(task_id="north", entry_id="...", stage="active")` 读取被截断的记录；历史用 `task_handoff(task_id="north", history=true)` 配合 `before` 翻页，再指定 `at_revision`。项目记忆仅在已获准共享项目内容时使用不带 `task_id` 的 `memory_search`。这些是独立手动接口，不增加监听器权限，也不代表所有省略来源均可自动读取。
+
+Codex 和反重力监听适配器除接受 `{"summary":"..."}`，也接受一次只读一个来源的请求：
+
+```json
+{"read_omitted":{"ref":"memory:<entry-id>","cursor":0,"size":1200,"query":"关键词"}}
+```
+
+`size` 为 1–4,000 个来源文本字符，默认 1,200；`query` 为可选的、不区分大小写的字面搜索，最多 200 字符。记忆和项目置顶内容的游标以正文原文计量。历史引用与片段标记 `text_format="handoff_json"`，来源文本为含 `revision`、`author`、`summary`、完整 `progress` 的确定性 JSON；其 `chars`、搜索、游标、`next_cursor` 和 `next_match` 均以该 JSON 文本（含转义）计量，分页可能切开 JSON，可按游标顺序拼接还原。下一次调用收到原始包及 `omitted_reads`，其中保留来源版本和有界片段。模型只能选择包内已经发出的引用，不能改话题、上下文模式、版本或预算。`head` 不允许补读，不打开私有笔记库。
+
+每轮派发前重新检查记忆、交接版本、监听租约和操作者授权。完整补读包在扣除计划额度和调用宿主之前，执行与初始包相同的校验，包括拒绝疑似凭据或私钥；被拒绝的续轮不会新增计划调用或输入字符计费。每次宿主调用均扣除原计划 `calls` 和路由 `limit`；一次补读后回答至少需要两次额度。重发的原始包和已有片段也重复计入 `chars`，并受单次交付累计 150,000 JSON 字符上限约束；不含固定提示词和输出。超限、来源过期或撤回、授权撤回都会停读，不发布部分答复，也不自动重试。
+
+可信 Python 集成可使用 `OmittedContextReader` 固定来源版本并累计预算；用 `initial_input_chars` 计入已发送的 JSON，用 `charge_input` 计入其他或重复输入。独立 `read_omitted` 仅是单页底层接口，调用者负责维护剩余预算和版本约束。这两者都不是 MCP 工具或跨进程持久授权。运行 `python -X utf8 examples/omitted_context_demo.py` 查看超长合成材料示例；离线监听测试另覆盖真实适配器调用链。
