@@ -9,9 +9,11 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import sqlite3
+import stat
 import uuid
 
 from . import checkpoints, directions, git_state, integrity, peers, receipts, task_evidence
@@ -162,8 +164,24 @@ class Exchange:
         ):
             if is_link(path):
                 raise ConnectorError("linked storage refused")
-            if path.exists() and path.is_file() and path.stat().st_nlink != 1:
-                raise ConnectorError("hardlinked storage refused")
+            sidecar = path not in (self.directory, self.database)
+            try:
+                if path.exists() and path.is_file():
+                    info = os.lstat(path)
+                    if stat.S_ISLNK(info.st_mode):
+                        raise ConnectorError("linked storage refused")
+                    links = path.stat().st_nlink
+                    if (links != 1 and not (sidecar and links == 0)) or (
+                        stat.S_ISREG(info.st_mode)
+                        and info.st_nlink != 1
+                        and not (sidecar and info.st_nlink == 0)
+                    ):
+                        raise ConnectorError("hardlinked storage refused")
+            except FileNotFoundError:
+                # A concurrent SQLite commit can remove a sidecar between these checks.
+                # Core storage disappearing must still surface as a failure.
+                if not sidecar:
+                    raise
 
     @contextmanager
     def connect(self):
@@ -781,7 +799,10 @@ class Exchange:
         *,
         window_options: dict | None = None,
         reader: str | None = None,
+        held_excerpt_sha256: str | None = None,
     ) -> dict:
+        if held_excerpt_sha256 is not None:
+            held_excerpt_sha256 = task_evidence.check_excerpt_sha256(held_excerpt_sha256)
         item, task_text = self._context_task(task_id)
         result = load_source(
             str(self.project),
@@ -796,7 +817,58 @@ class Exchange:
             data = result.pop("text").replace("\r\n", "\n").replace("\r", "\n")
             result.update(task_evidence.window(data, **window_options))
             result["source_bytes"] = result["bytes"]
-            result["bytes"] = len(result["text"].encode("utf-8"))
+            excerpt_text = result["text"]
+            result["bytes"] = len(excerpt_text.encode("utf-8"))
+            excerpt_bytes = result["bytes"]
+            excerpt_sha256 = (
+                task_evidence.excerpt_digest(
+                    task_id=task_id,
+                    task_body=item["body"],
+                    source=result["source"],
+                    source_sha256=result["sha256"],
+                    brief_sha256=result["brief_sha256"],
+                    mode="window",
+                    start=result["start"],
+                    end=result["end"],
+                    query=window_options.get("query", ""),
+                    size=window_options.get("size", task_evidence.DEFAULT_WINDOW),
+                    text=excerpt_text,
+                )
+                if result["found"]
+                else None
+            )
+        else:
+            result["source_bytes"] = result["bytes"]
+            excerpt_text = result["text"]
+            excerpt_bytes = len(excerpt_text.encode("utf-8"))
+            excerpt_sha256 = task_evidence.excerpt_digest(
+                task_id=task_id,
+                task_body=item["body"],
+                source=result["source"],
+                source_sha256=result["sha256"],
+                brief_sha256=result["brief_sha256"],
+                mode="full",
+                start=0,
+                end=len(excerpt_text),
+                query="",
+                size=None,
+                text=excerpt_text,
+            )
+        unchanged = (
+            held_excerpt_sha256 is not None
+            and excerpt_sha256 is not None
+            and task_evidence.matches_excerpt(held_excerpt_sha256, excerpt_sha256)
+        )
+        if unchanged:
+            result.pop("text", None)
+            result["bytes"] = 0
+            result["unchanged"] = True
+            result["full_excerpt_delivered"] = False
+        else:
+            result["unchanged"] = False
+            result["full_excerpt_delivered"] = excerpt_sha256 is not None
+        result["excerpt_sha256"] = excerpt_sha256
+        result["excerpt_bytes"] = excerpt_bytes
         read_id = uuid.uuid4().hex
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
@@ -821,9 +893,13 @@ class Exchange:
                     datetime.now(timezone.utc).isoformat(),
                 ),
             )
-            if reader and window_options is not None and result["text"]:
+            # A validated held excerpt still has a shareable window receipt.
+            # Register its metadata even when the response omits the body.
+            if reader and window_options is not None and excerpt_text:
                 task_evidence.remember_window(db, item, read_id, reader, result)
-        return dict(result, task_id=task_id, read_id=read_id)
+        response = dict(result, task_id=task_id, read_id=read_id)
+        response["returned_bytes"] = task_evidence.serialized_bytes(response)
+        return response
 
     def recover(
         self,

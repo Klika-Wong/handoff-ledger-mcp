@@ -40,6 +40,10 @@ A hand-written `HANDOFF.md` covers the first two but not the third. Once you or 
 
 It runs as a local MCP server. Data stays in your repository. No cloud service, Docker or vector database is required.
 
+For explicitly selected notes across separate devices, the source version provides
+[opt-in offline exchange](docs/offline-exchange.md): operator CLI, conflict inbox,
+no model calls.
+
 ```text
 Claude Code (MCP) ──┐
                     ├──▶ Handoff Ledger (.handoff-ledger/ · SQLite FTS5 + SHA-256)
@@ -188,6 +192,12 @@ hl --project . team-status --run <ID>
 ```
 
 Manual mode launches no model. Two bound MCP clients advance the run with `team_read` and `team_submit`. **Automatic mode sends the goal and shared work to both model providers and consumes quota.** Check `hl --project . discover` first, then drop `--manual`. Call and input limits cap usage, not cost. Validate the output independently after peer review.
+
+Opt in to [a frozen roster of 2–6 peer IDs](docs/team-roster.en.md) with `--roster examples/team-roster.json`.
+Each peer has an explicit supported host/model; shared limits, independent reviews and operator-handled departures apply.
+Run `python -X utf8 examples/team_roster_demo.py` for a three-peer offline example with zero provider calls.
+
+Optional [operator-selected artifact verification](docs/verifiers.md) runs the installed read-only JSON verifier against an exact artifact version. Its persistent results stay separate from peer review and final operator acceptance. Try `python -X utf8 examples/artifact_verifier_demo.py` without model calls.
 
 In one fictional fulfillment project, Antigravity claimed allocation and Codex claimed reporting. They exchanged worked examples and reviewed each other's queries. An independent checker matched all 420 view comparisons across 105 datasets. [Run, pause and review a project](https://github.com/Klika-Wong/handoff-ledger-mcp/blob/main/docs/peers.en.md#peer-projects)
 

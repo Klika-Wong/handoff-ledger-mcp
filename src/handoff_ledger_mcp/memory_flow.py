@@ -18,6 +18,7 @@ import re
 import secrets
 import shutil
 import sqlite3
+import stat
 import subprocess
 import uuid
 
@@ -242,8 +243,22 @@ def _writer_lock(store):
     for suffix in ("", "-journal", "-wal", "-shm"):
         path = Path(str(lock) + suffix)
         _unlinked(path)
-        if path.exists() and path.stat().st_nlink > 1:
-            raise MemoryFlowError("linked memory lock")
+        try:
+            if path.exists():
+                info = os.lstat(path)
+                if stat.S_ISLNK(info.st_mode):
+                    raise MemoryFlowError(f"symlinks/junctions are not allowed: {path}")
+                links = path.stat().st_nlink
+                if (links != 1 and not (suffix and links == 0)) or (
+                    stat.S_ISREG(info.st_mode)
+                    and info.st_nlink != 1
+                    and not (suffix and info.st_nlink == 0)
+                ):
+                    raise MemoryFlowError("linked memory lock")
+        except FileNotFoundError:
+            # Commits remove sidecars; the core writer lock must not disappear.
+            if not suffix:
+                raise
     with closing(sqlite3.connect(lock, timeout=30)) as db, db:
         db.execute("BEGIN IMMEDIATE")
         yield

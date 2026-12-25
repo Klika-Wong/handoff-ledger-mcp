@@ -7,6 +7,7 @@
 | 需要完成的事 | 入口 | 是否由账本启动模型 |
 | --- | --- | --- |
 | 换助手后接着工作 | [读交接、追加与恢复](#两个助手如何独立跟进同一任务) | 否 |
+| 在独立设备间分享所选交接 | [offline 离线交换](docs/offline-exchange.md) | 否 |
 | 观察话题或离线排队 | [watch、listen 和 guard](docs/peers.zh-CN.md) | watch 不调用，其他模式需要明确授权 |
 | 给定目标后由两端分工 | [team 和 team-status](docs/team.zh-CN.md) | 自动模式调用，手动模式不调用 |
 
@@ -290,3 +291,6 @@ hl direction ttl-fix --plan ttl.py --plan test.py
 [查看订阅与多任务调度指南](docs/peers.zh-CN.md)。默认不调用模型。可按话题授权共享上下文、限制并发和调用次数，通过守护进程恢复已暂存的结果。
 
 [查看自主协作指南](docs/team.zh-CN.md)。使用 `hl team` 从目标与预算开始拆分、协商认领、交换证据并处理分歧。
+
+可选 `--roster examples/team-roster.json` 使用 2–6 个冻结的 peer ID 与显式宿主/型号；
+默认双端流程保持兼容。运行 `python -X utf8 examples/team_roster_demo.py` 可离线复现三方协作。

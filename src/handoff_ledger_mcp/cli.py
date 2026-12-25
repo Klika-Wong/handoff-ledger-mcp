@@ -306,19 +306,42 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub = parser.add_subparsers(dest="command", required=True)
 
+    from .offline_exchange import add_parser
+    add_parser(sub)
+
     sub.add_parser("doctor", help="Check local prerequisites and test two MCP processes in a disposable Git project")
     sub.add_parser("discover", help="List installed host models and active project listeners")
     group = sub.add_parser("team", help="Start a bounded project from a goal and a budget")
     group.add_argument("--goal", required=True)
     group.add_argument("--calls", required=True, type=int)
     group.add_argument("--chars", type=int, default=300000)
-    group.add_argument("--codex-model", default="gpt-6-astra")
-    group.add_argument("--antigravity-model", default="gemini-4-neon-high")
+    group.add_argument("--codex-model")
+    group.add_argument("--antigravity-model")
+    group.add_argument("--roster", help="Operator-owned JSON file: 2..6 peers with id, host and model")
     group.add_argument("--manual", action="store_true", help="Use bound MCP clients without launching hosts")
     group.add_argument("--resume", help="Existing automatic run with identical inputs")
     inspect = sub.add_parser("team-status", help="View team claims, artifacts, reviews and remaining budget")
     inspect.add_argument("--run", required=True)
     inspect.add_argument("--revision", type=int)
+    missing = sub.add_parser("team-unavailable", help="Stop an opt-in roster run for a missing peer")
+    missing.add_argument("--run", required=True)
+    missing.add_argument("--peer", required=True)
+    missing.add_argument("--reason", required=True)
+    verifier = sub.add_parser("team-verifier", help="Operator-only exact-artifact verification")
+    verification = verifier.add_subparsers(dest="verifier_command", required=True)
+    approval = verification.add_parser("authorize", help="Approve one installed verifier invocation")
+    approval.add_argument("--run", required=True)
+    approval.add_argument("--task", required=True)
+    approval.add_argument("--verifier", required=True, choices=("json-object",))
+    approval.add_argument("--version", required=True, type=int, help="Exact board.work task version")
+    approval.add_argument("--digest", required=True, help="Exact board.work task digest")
+    approval.add_argument("--timeout", type=int, default=5, help="Deadline in seconds, 1..30")
+    for action in ("run", "revoke", "cancel", "receipt"):
+        command = verification.add_parser(action)
+        command.add_argument("--receipt", required=True)
+    history = verification.add_parser("history", help="Read up to 50 receipts, newest first")
+    history.add_argument("--run", required=True)
+    history.add_argument("--before", type=int)
     p_watch = sub.add_parser("watch", help="Stream local topic notifications without model calls")
     p_watch.add_argument("--topic", required=True)
     p_watch.add_argument("--since-revision", type=int, default=0)
@@ -332,8 +355,9 @@ def build_parser() -> argparse.ArgumentParser:
         if name != "authorize":
             subcommand.add_argument("--approval", required=True)
         if name == "control":
-            subcommand.add_argument("--action", choices=("status", "pause", "resume", "revoke"),
+            subcommand.add_argument("--action", choices=("status", "pause", "resume", "revoke", "add-tokens"),
                                     default="status")
+            subcommand.add_argument("--tokens", type=int, help="Additional token allowance for --action add-tokens")
         if name in ("supervise", "guard"):
             subcommand.add_argument("--idle", type=int, help="Optional idle timeout in seconds")
     p_service = sub.add_parser("service", help="Opt-in operator-managed background lifecycle for approved schedules")
@@ -366,6 +390,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_svc_remove.add_argument("--name", required=True)
     p_svc_remove.add_argument("--revoke", action="store_true", help="Also irreversibly revoke the bound schedule approval")
     p_svc_remove.add_argument("--timeout", type=float, default=8.0)
+    p_usage = sub.add_parser("usage", help="Inspect per-peer and task-level token usage and budget status")
+    p_usage.add_argument("--topic", help="Optional topic filter")
+    p_usage.add_argument("--approval", help="Optional schedule approval ID")
     p_listen.add_argument("--context", choices=("head", "task", "shared"), default="head")
     p_listen.add_argument("--topic", required=True)
     p_listen.add_argument("--host", choices=("codex", "antigravity"), required=True)
@@ -380,6 +407,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Client identifier (e.g. claude-code, codex, opencode, gemini-cli) for private notes and attribution",
     )
+    p_serve.add_argument("--team-peer", help="Frozen roster peer ID; requires a supported --agent, no instance")
 
     p_init = sub.add_parser("init", help="Initialize a starter PROJECT_CONTEXT.md and storage directories")
     p_init.add_argument("--force", action="store_true", help="Overwrite existing PROJECT_CONTEXT.md")
@@ -633,7 +661,13 @@ def main(argv: list[str] | None = None) -> int:
             exchange_dir=args.exchange_dir,
             memory_dir=args.memory_dir,
         )
+        if args.command == "offline":
+            from .offline_exchange import run
+            run(exchange, args, sys.stdin, sys.stdout)
+            return 0
         if args.command == "serve":
+            if args.team_peer is not None and (args.isolated_instance or args.instance):
+                raise ValueError("team-peer does not use instance partitions")
             if args.isolated_instance:
                 with TemporaryDirectory(prefix="ledger-worker-") as private_home:
                     serve(exchange, client=args.agent, home=args.home,
@@ -641,7 +675,7 @@ def main(argv: list[str] | None = None) -> int:
                           private_home=private_home)
             else:
                 serve(exchange, client=args.agent, home=args.home,
-                      instance=args.instance, archive_task=args.archive_task)
+                      instance=args.instance, archive_task=args.archive_task, team_peer=args.team_peer)
             return 0
 
         if args.command == "init":
@@ -661,22 +695,50 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(result, ensure_ascii=False, indent=2))
             return 0
 
-        if args.command in ("team", "team-status"):
+        if args.command == "team-verifier":
+            from . import artifact_verifier
+            action = args.verifier_command
+            if action == "authorize":
+                result = artifact_verifier.authorize(
+                    exchange, args.run, args.task, args.verifier, args.version, args.digest,
+                    timeout=args.timeout)
+            elif action == "run":
+                result = artifact_verifier.run(exchange, args.receipt)
+            elif action in ("revoke", "cancel"):
+                result = artifact_verifier.control(exchange, args.receipt, action)
+            elif action == "receipt":
+                result = artifact_verifier.read(exchange, args.receipt)
+            else:
+                result = artifact_verifier.history(exchange, args.run, before=args.before)
+            print(json.dumps(result, ensure_ascii=False))
+            return 3 if action == "run" and result["status"] != "verified" else 0
+
+        if args.command in ("team", "team-status", "team-unavailable"):
             from . import team
+            if args.command == "team-unavailable":
+                print(json.dumps(team.unavailable(exchange, args.run, args.peer, args.reason), ensure_ascii=False))
+                return 0
             if args.command == "team-status":
                 print(json.dumps(team.read(exchange, args.run, revision=args.revision), ensure_ascii=False))
                 return 0
-            models = dict(codex=args.codex_model, antigravity=args.antigravity_model)
+            roster = None
+            if args.roster is not None:
+                if args.codex_model is not None or args.antigravity_model is not None:
+                    raise ValueError("--roster cannot be combined with legacy model flags")
+                roster = team.roster_config(json.loads(Path(args.roster).read_text(encoding="utf-8-sig")))
+            models = None if roster else dict(
+                codex="gpt-6-astra" if args.codex_model is None else args.codex_model,
+                antigravity="gemini-4-neon-high" if args.antigravity_model is None else args.antigravity_model)
             if args.manual and args.resume:
                 raise ValueError("manual teams continue via MCP")
             inputs = (args.goal, args.calls, args.chars, models)
-            ident = args.resume or team.create(exchange, *inputs, manual=args.manual)
+            ident = args.resume or team.create(exchange, *inputs, manual=args.manual, roster=roster)
             def report(item):
                 print(json.dumps(item, ensure_ascii=False), flush=True)
             report(dict(run=ident))
             if args.manual:
                 return 0
-            result = team.run(exchange, ident, *inputs, emit=report)
+            result = team.run(exchange, ident, *inputs, roster=roster, emit=report)
             report(result)
             return 0 if result["board"]["phase"] == "peer_reviewed" else 3
 
@@ -694,7 +756,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(json.dumps(item, ensure_ascii=False), flush=True)
 
             if args.command == "control":
-                emit(schedules.control(exchange, args.approval, args.action))
+                emit(schedules.control(exchange, args.approval, args.action, add_tokens=args.tokens))
                 return 0
             transient = args.command == "listen"
             if transient:
@@ -722,6 +784,14 @@ def main(argv: list[str] | None = None) -> int:
             finally:
                 if transient:
                     schedules.control(exchange, ident, "revoke")
+        if args.command == "usage":
+            from . import token_budget
+
+            print(json.dumps(
+                token_budget.report(exchange, topic=args.topic, approval=args.approval),
+                ensure_ascii=False, indent=2,
+            ))
+            return 0
         if args.command == "discover":
             from . import hosts, peers
 
