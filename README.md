@@ -40,7 +40,7 @@
 
 它是一个本地 MCP 服务，数据只存在你的仓库里，不需要云服务、Docker 或向量数据库。
 
-跨独立设备分享所选交接，可使用源码版的[显式离线交换](docs/offline-exchange.md)：
+跨独立设备分享所选交接，可使用[显式离线交换](docs/offline-exchange.md)：
 操作者 CLI 配对与导入，冲突进入 inbox，零模型调用。
 
 ```text
@@ -128,10 +128,10 @@ args = ["handoff-ledger-mcp", "serve", "--agent", "codex"]
 | **方向设置** | 一次约定目标、文件范围和验收标准。范围内助手自主调试和重试，需要越界时再请你决定 | `hl direct` · `hl decide` |
 | **项目记忆** | 项目决定经你确认后共享；各客户端的工作笔记分开保存；0–3 级摘要保留到原文的引用 | `project_brief` · `memory_search` · `private_note` |
 | **并行实例** | 同一宿主下的开发者和审查者各用独立实例，笔记和阅读进度互不干扰 | `serve --instance` · `--isolated-instance` |
-| **Token 效率与证据复用**（源码预览） | 源码未变免重传回执（`held_excerpt_sha256`）、带显式过期标记（`evidence_recheck`）与多文件依赖的共享结论、超长上下文按需补读、任务级共享 Token 预算（`hl usage`） | `context_window` · `context_share` · `hl usage` |
-| **多端协作与后台运维**（源码预览） | 2–6 成员自由组队、独立 JSON 产物验证、可选用户级后台常驻（`hl service`）、跨设备离线交接包 | `hl team` · `hl team-verifier` · `hl service` · `hl offline` |
+| **Token 效率与证据复用** | 源码未变免重传回执（`held_excerpt_sha256`）、带显式过期标记（`evidence_recheck`）与多文件依赖的共享结论、超长上下文按需补读、任务级共享 Token 预算（`hl usage`） | `context_window` · `context_share` · `hl usage` |
+| **多端协作与后台运维** | 2–6 成员自由组队、独立 JSON 产物验证、可选用户级后台常驻（`hl service`）、跨设备离线交接包 | `hl team` · `hl team-verifier` · `hl service` · `hl offline` |
 
-PyPI 0.4.0 提供 23 个 MCP 工具；源码 `main` 提供 25 个 MCP 工具，定义见 [server.py](src/handoff_ledger_mcp/server.py)。
+0.5.0 提供 25 个 MCP 工具，定义见 [server.py](src/handoff_ledger_mcp/server.py)。
 
 ## 交接时怎样发现摘要过时
 
@@ -182,10 +182,10 @@ hl direct ttl-fix --goal "Set TTL to 90" --file ttl.py --accept "Keep public API
 - 工具不会替你暂存、提交或恢复文件；MCP 接口不提供审批工具。
 - 文件范围检查是协作提示，不是沙箱。需要把审批权留给人时，请同时在宿主里限制助手的终端权限。
 
-## 双端协作（源码预览）
+## 多端协作（0.5.0 新增）
 
 > [!NOTE]
-> 以下功能仅在仓库源码中提供，PyPI 0.4.0 尚未包含。请在独立虚拟环境中从源码安装，并在可信的空白测试目录中试用。
+> 默认不启动任何模型进程；自动模式、后台常驻（`hl service`）、独立验证器与离线交换均需操作者显式授权。建议先在可信的空白测试目录中试用。
 
 ```sh
 hl --project . team --manual --goal "设计库存分配查询，给出缺货与跨仓拆单的验收样例" --calls 10

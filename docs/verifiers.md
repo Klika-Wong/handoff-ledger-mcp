@@ -1,4 +1,4 @@
-# Operator-selected artifact verification (source preview)
+# Operator-selected artifact verification
 
 `peer_reviewed` records the two peers' judgment. Optional independent verification
 checks a **published team artifact**, using an installed verifier chosen by the
