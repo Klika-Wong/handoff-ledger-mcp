@@ -5,7 +5,7 @@ from contextlib import contextmanager
 import time
 import uuid
 
-from . import schedules
+from . import schedules, token_budget
 from .agent_memory import binding
 from .integrity import task_scope
 
@@ -60,7 +60,11 @@ def presence(exchange, topic=None):
             FROM peer_deliveries d WHERE (? IS NULL OR d.topic=?) ORDER BY d.rowid DESC LIMIT 30""",
             (time.time(), time.time(), topic, topic))
         subscriptions = db.execute("""SELECT r.topic,r.agent,r.quota,r.used,s.state,s.expires,
-            s.calls-s.used AS remaining_calls,s.chars-s.spent AS remaining_chars
+            s.calls-s.used AS remaining_calls,s.chars-s.spent AS remaining_chars,
+            s.token_limit,
+            CASE WHEN s.token_limit IS NULL THEN NULL
+                 ELSE s.token_limit-s.token_spent-s.token_reserved END AS remaining_tokens,
+            s.pause_reason
             FROM routes r JOIN schedules s ON r.plan=s.id
             WHERE s.state IN ('active','paused') AND s.expires>? AND (? IS NULL OR r.topic=?)
             ORDER BY r.topic,r.agent LIMIT 100""", (time.time(), topic, topic))
@@ -121,6 +125,7 @@ class Listener:
                 raise ValueError("route approval mismatch")
             db.execute("""UPDATE peer_deliveries SET status='uncertain'
                 WHERE topic=? AND agent=? AND status='running'""", self.key)
+            token_budget.mark_uncertain_for_route(db, *self.key)
             db.execute("""UPDATE peer_deliveries SET status='cancelled'
                 WHERE topic=? AND agent=? AND plan IS NULL AND status='queued'""", self.key)
             db.execute("""UPDATE peer_deliveries SET owner=? WHERE topic=? AND agent=? AND plan=?
@@ -135,6 +140,7 @@ class Listener:
             db.execute("""UPDATE peer_deliveries SET status=CASE WHEN status='running'
                 THEN 'uncertain' ELSE 'cancelled' END WHERE owner=? AND
                 (status='running' OR (plan IS NULL AND status='queued'))""", (self.owner,))
+            token_budget.mark_uncertain_for_owner(db, self.owner)
             db.execute("DELETE FROM peer_listeners WHERE owner=?", (self.owner,))
 
     def renew(self, db):
@@ -170,7 +176,7 @@ class Listener:
                 return None
             return row
 
-    def _reserve(self, revision, size, context_hash):
+    def _reserve(self, revision, size, context_hash, est_input_tokens=None):
         from .directions import read
         from .integrity import snapshot
         from .peer_context import digest, memory_block
@@ -183,18 +189,48 @@ class Listener:
                 raise ValueError("shared memory changed before dispatch")
             if read(db, self.topic) or not _eligible(db, self.topic):
                 return False
+            if not db.execute("""SELECT 1 FROM peer_deliveries
+                    WHERE owner=? AND revision=? AND status='queued' AND revision=(
+                    SELECT revision FROM task_handoffs WHERE task_id=?)""",
+                    (self.owner, revision, self.topic)).fetchone():
+                return False
+            est_in = est_input_tokens if est_input_tokens is not None else max(1, (size + 3) // 4)
+            if self.plan:
+                outcome = schedules.reserve_dispatch(
+                    db,
+                    self.plan,
+                    *self.key,
+                    size,
+                    revision=revision,
+                    model=self.model,
+                    est_input_tokens=est_in,
+                )
+                if outcome == "paused":
+                    return False
+                if outcome != "reserved":
+                    db.execute("""UPDATE peer_deliveries SET status='budget',input_chars=?,context_hash=?
+                        WHERE owner=? AND revision=? AND status='queued'""",
+                        (size, context_hash, self.owner, revision))
+                    return False
+            else:
+                token_budget.record_reservation(
+                    db,
+                    plan="",
+                    topic=self.topic,
+                    agent=self.agent,
+                    revision=revision,
+                    model=self.model,
+                    reserved_tokens=token_budget.reservation_tokens(est_in),
+                    est_input_tokens=est_in,
+                )
             if not db.execute("""UPDATE peer_deliveries SET status='running',input_chars=?,context_hash=?
                     WHERE owner=? AND revision=? AND status='queued' AND revision=(
                     SELECT revision FROM task_handoffs WHERE task_id=?)""",
                     (size, context_hash, self.owner, revision, self.topic)).rowcount:
-                return False
-            if self.plan and not schedules.reserve(db, self.plan, *self.key, size):
-                db.execute("""UPDATE peer_deliveries SET status='budget' WHERE owner=? AND revision=?""",
-                           (self.owner, revision))
-                return False
+                raise ValueError("delivery state changed during reservation")
             return True
 
-    def _stage(self, revision, reply):
+    def _stage(self, revision, reply, *, usage=None):
         from .exchange import validated
         reply = validated(reply, 1200).strip()
         with self._write() as db:
@@ -205,6 +241,15 @@ class Listener:
                 WHERE owner=? AND revision=? AND status='running'""",
                 (reply, self.owner, revision)).rowcount:
                 raise ValueError("late or revoked response")
+            token_budget.reconcile(
+                db,
+                self.plan or "",
+                self.topic,
+                self.agent,
+                revision,
+                reply_text=reply,
+                raw_usage=usage,
+            )
         return reply
 
     def step(self, respond, *, prepare=None):
@@ -232,10 +277,17 @@ class Listener:
                 memory_hash = digest({k: v for k, v in extra.items() if k not in ("history", "omitted_history")})
                 if prepare:
                     respond = prepare()
-                acquired = self._reserve(revision, len(data), memory_hash)
+                acquired = self._reserve(
+                    revision, len(data), memory_hash,
+                    est_input_tokens=token_budget.estimate_tokens(data),
+                )
                 if not acquired:
                     return None
-                reply = self._stage(revision, respond(packet))
+                raw_reply = respond(packet)
+                if isinstance(raw_reply, token_budget.ReplyWithUsage):
+                    reply = self._stage(revision, raw_reply.summary, usage=raw_reply.usage)
+                else:
+                    reply = self._stage(revision, raw_reply)
             else:
                 reply = validated(row["draft"], 1200)
                 memory_hash = row["context_hash"]
@@ -254,6 +306,7 @@ class Listener:
                 if acquired:
                     db.execute("""UPDATE peer_deliveries SET status='uncertain'
                         WHERE owner=? AND revision=? AND status='running'""", key)
+                    token_budget.mark_uncertain(db, self.plan or "", self.topic, self.agent, revision)
                 elif row["status"] == "queued":
                     db.execute("""UPDATE peer_deliveries SET status='blocked'
                         WHERE owner=? AND revision=? AND status='queued'""", key)
