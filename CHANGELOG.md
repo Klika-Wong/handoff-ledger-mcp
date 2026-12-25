@@ -2,6 +2,9 @@
 
 ## Unreleased · 开发中
 
+- 新增操作者选择的跨设备离线交接交换：稳定项目/设备 UUID、配对与撤销、冲突 inbox、幂等历史和撤回墓碑。
+- Add opt-in offline note bundles with replica provenance, pairing epochs, conflict inboxes and terminal withdrawals. No model calls or live SQLite synchronization.
+
 - 新增双端自主分工、协作请求、认领、证据复核和争议处置。
 - Add bounded peer projects with negotiated claims, cited reviews and dispute escalation.
 

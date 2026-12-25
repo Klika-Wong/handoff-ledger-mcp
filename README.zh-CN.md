@@ -7,6 +7,7 @@
 | 需要完成的事 | 入口 | 是否由账本启动模型 |
 | --- | --- | --- |
 | 换助手后接着工作 | [读交接、追加与恢复](#两个助手如何独立跟进同一任务) | 否 |
+| 在独立设备间分享所选交接 | [offline 离线交换](docs/offline-exchange.md) | 否 |
 | 观察话题或离线排队 | [watch、listen 和 guard](docs/peers.zh-CN.md) | watch 不调用，其他模式需要明确授权 |
 | 给定目标后由两端分工 | [team 和 team-status](docs/team.zh-CN.md) | 自动模式调用，手动模式不调用 |
 
