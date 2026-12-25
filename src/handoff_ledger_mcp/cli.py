@@ -322,6 +322,21 @@ def build_parser() -> argparse.ArgumentParser:
     inspect = sub.add_parser("team-status", help="View team claims, artifacts, reviews and remaining budget")
     inspect.add_argument("--run", required=True)
     inspect.add_argument("--revision", type=int)
+    verifier = sub.add_parser("team-verifier", help="Operator-only exact-artifact verification")
+    verification = verifier.add_subparsers(dest="verifier_command", required=True)
+    approval = verification.add_parser("authorize", help="Approve one installed verifier invocation")
+    approval.add_argument("--run", required=True)
+    approval.add_argument("--task", required=True)
+    approval.add_argument("--verifier", required=True, choices=("json-object",))
+    approval.add_argument("--version", required=True, type=int, help="Exact board.work task version")
+    approval.add_argument("--digest", required=True, help="Exact board.work task digest")
+    approval.add_argument("--timeout", type=int, default=5, help="Deadline in seconds, 1..30")
+    for action in ("run", "revoke", "cancel", "receipt"):
+        command = verification.add_parser(action)
+        command.add_argument("--receipt", required=True)
+    history = verification.add_parser("history", help="Read up to 50 receipts, newest first")
+    history.add_argument("--run", required=True)
+    history.add_argument("--before", type=int)
     p_watch = sub.add_parser("watch", help="Stream local topic notifications without model calls")
     p_watch.add_argument("--topic", required=True)
     p_watch.add_argument("--since-revision", type=int, default=0)
@@ -588,6 +603,24 @@ def main(argv: list[str] | None = None) -> int:
             }
             print(json.dumps(result, ensure_ascii=False, indent=2))
             return 0
+
+        if args.command == "team-verifier":
+            from . import artifact_verifier
+            action = args.verifier_command
+            if action == "authorize":
+                result = artifact_verifier.authorize(
+                    exchange, args.run, args.task, args.verifier, args.version, args.digest,
+                    timeout=args.timeout)
+            elif action == "run":
+                result = artifact_verifier.run(exchange, args.receipt)
+            elif action in ("revoke", "cancel"):
+                result = artifact_verifier.control(exchange, args.receipt, action)
+            elif action == "receipt":
+                result = artifact_verifier.read(exchange, args.receipt)
+            else:
+                result = artifact_verifier.history(exchange, args.run, before=args.before)
+            print(json.dumps(result, ensure_ascii=False))
+            return 3 if action == "run" and result["status"] != "verified" else 0
 
         if args.command in ("team", "team-status"):
             from . import team

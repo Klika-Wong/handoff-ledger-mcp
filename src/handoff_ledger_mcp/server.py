@@ -6,7 +6,7 @@ from pathlib import Path
 
 from pydantic import StrictInt
 
-from . import catchup, integrity, peers, team
+from . import artifact_verifier, catchup, integrity, peers, team
 from .agent_memory import binding, client_store, pool_directories
 from .brief import read_brief
 from .context_archive import ContextArchive
@@ -108,7 +108,8 @@ def build_server(
                 raise tool_error_cls(str(exc)) from None
 
         # Only pure lookups. Resume and context reads can append audit records.
-        if fn.__name__ in {"handoff_status", "task_get", "context_plan", "team_read"}:
+        if fn.__name__ in {"handoff_status", "task_get", "context_plan", "team_read",
+                           "team_verification_receipts"}:
             from mcp.types import ToolAnnotations
 
             hints = ToolAnnotations(readOnlyHint=True, destructiveHint=False)
@@ -158,8 +159,17 @@ def build_server(
 
     @register_tool
     def team_read(run_id: str, revision: StrictInt | None = None) -> dict:
-        """Read a project team board and evidence. Use revision for a published round's original answers."""
+        """Read team evidence and independent verification. Neither grants operator acceptance.
+        Use revision for a published round's original answers; verification is for current artifacts.
+        """
         return team.read(exchange, run_id, agent, revision)
+
+    @register_tool
+    def team_verification_receipts(run_id: str, before: StrictInt | None = None) -> list[dict]:
+        """Read up to 50 independent verification receipts, newest first. Page with the last seq.
+        Stale/revoked receipts cannot verify current artifacts. Never starts or authorizes a runner.
+        """
+        return artifact_verifier.history(exchange, run_id, before=before)
 
     if agent in ("codex", "antigravity") and not instance:
         @register_tool

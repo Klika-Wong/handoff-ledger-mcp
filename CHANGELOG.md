@@ -2,6 +2,9 @@
 
 ## Unreleased · 开发中
 
+- Add opt-in operator-selected JSON artifact verification with exact-version receipts, deadlines, cancellation and revocation; independent results never grant operator acceptance.
+- 新增操作者选定的 JSON 产物验证，回执绑定精确版本，支持截止、取消和撤权；独立结果不授予最终验收。
+
 - 新增操作者选择的跨设备离线交接交换：稳定项目/设备 UUID、配对与撤销、冲突 inbox、幂等历史和撤回墓碑。
 - Add opt-in offline note bundles with replica provenance, pairing epochs, conflict inboxes and terminal withdrawals. No model calls or live SQLite synchronization.
 
