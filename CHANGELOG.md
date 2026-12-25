@@ -2,6 +2,21 @@
 
 ## Unreleased · 开发中
 
+- 新增有证据结论复用协议层与离线示例（`#14`）：`context_share` 支持 `supporting_read_ids` 多文件依赖及方向话题；`context_plan` / `task_resume` 显式区分 `evidence` 与 `evidence_recheck`（含 `recheck_reason`、`applicable_revision`、`verification_status="agent_claim"`），文件哈希仅证明新鲜度，不授予审批或验收。
+- Add evidence-backed finding reuse protocol and offline example (`#14`): `context_share` supports multi-source `supporting_read_ids` and directed topics; `context_plan` / `task_resume` explicitly flag stale claims in `evidence_recheck` (`recheck_reason`, `applicable_revision`, `verification_status="agent_claim"`), keeping source freshness distinct from peer review, independent verification and approval.
+
+- 新增源码防重传回执（`#13`）：`context_read` / `context_window` 支持可选 `held_excerpt_sha256`，内容与任务范围未变时返回 `unchanged: true` 且免重传正文。
+- Add unchanged excerpt receipts (`#13`): optional `held_excerpt_sha256` on `context_read` / `context_window` omits unchanged text when source, range, brief and task scope still match.
+
+- 新增任务级共享 Token 预算与用量查询（`#15`）：调度计划支持可选 `"tokens"` 预算、超限自动暂停与 `hl control --action add-tokens` 提额；`hl usage` 分开统计提供方实测与本地估算。
+- Add opt-in shared task token budgets and `hl usage` reporting (`#15`), separating provider counts from local estimates with operator-only top-ups.
+
+- 新增超长上下文按需补读（`#10`）：自动监听器在 `task` / `shared` 模式下附带省略来源引用，并支持受预算与版本校验约束的分页补读。
+- Add bounded on-demand omitted context reads (`#10`) for `task` / `shared` listeners with strict scope, freshness and cumulative character guards.
+
+- 新增可选后台常驻与重启恢复（`#11`）：`hl service` 管理用户级后台服务与平台单元文件（`systemd --user`、`launchd`、Task Scheduler XML），默认不写入自启动项，重启后仅恢复 `staged` 结果且零重复调用。
+- Add opt-in background service lifecycle (`#11`, `hl service`) with portable user-level units, single-worker locking, staged-reply recovery and zero model calls after revocation or expiry.
+
 - 新增可选 2–6 成员冻结名单、显式宿主/型号、共享额度和手动 peer 绑定；冲突认领、缺复核者或不确定调用升级给操作者。默认双端协议及历史读取兼容。
 - Add opt-in frozen 2–6 peer rosters, explicit host/models, shared budgets and manual peer bindings; conflicting claims, missing reviewers and uncertain calls require operator action. Legacy pair runs remain compatible.
 

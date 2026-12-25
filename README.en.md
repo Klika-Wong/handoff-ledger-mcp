@@ -129,9 +129,10 @@ Expect `demo.py` under `changed`.
 | **Operator direction** | Set a goal, files and acceptance once. Agents debug and retry within scope and ask before going beyond it | `hl direct` · `hl decide` |
 | **Project memory** | Decisions are shared after you approve them; each client keeps its own notes; context tiers 0–3 link back to the source | `project_brief` · `memory_search` · `private_note` |
 | **Parallel instances** | Developer and reviewer in one harness keep separate notes and reading progress | `serve --instance` · `--isolated-instance` |
-| **Peer projects** (source preview) | Two clients split work toward one goal, exchange evidence and review each other | `hl team` · `team_read` · `team_submit` |
+| **Token & evidence efficiency** (source preview) | Unchanged-excerpt receipts (`held_excerpt_sha256`), multi-source shared findings with explicit stale `evidence_recheck`, on-demand omitted-context paging, and shared task token budgets (`hl usage`) | `context_window` · `context_share` · `hl usage` |
+| **Peer projects & background ops** (source preview) | Configurable 2–6 peer rosters, read-only JSON artifact verification, opt-in background service (`hl service`), and cross-device offline bundles | `hl team` · `hl team-verifier` · `hl service` · `hl offline` |
 
-PyPI 0.4.0 exposes 23 MCP tools, defined in [server.py](https://github.com/Klika-Wong/handoff-ledger-mcp/blob/main/src/handoff_ledger_mcp/server.py).
+PyPI 0.4.0 exposes 23 MCP tools; source `main` exposes 25 MCP tools, defined in [server.py](https://github.com/Klika-Wong/handoff-ledger-mcp/blob/main/src/handoff_ledger_mcp/server.py).
 
 ## How a stale note gets caught
 

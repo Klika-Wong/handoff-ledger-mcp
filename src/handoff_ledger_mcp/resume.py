@@ -63,6 +63,18 @@ def resume(exchange: Exchange, task_id: str) -> dict:
         if note.get("direction", {}).get("pending"):
             result["warnings"].append("direction_pending")
             result["next_action"] += " Continue within the current scope only while the proposal is pending."
+        if "direction" in note:
+            try:
+                plan = exchange.context_plan(task_id)
+                if plan["available"] or plan["evidence"] or plan["evidence_recheck"]:
+                    result["evidence"] = plan["evidence"]
+                    result["evidence_recheck"] = plan["evidence_recheck"]
+                    if result["evidence_recheck"]:
+                        result["warnings"].append("evidence_recheck_required")
+            except ContextRouteError:
+                result["evidence"] = []
+                result["evidence_recheck"] = []
+                result["warnings"].append("context_unavailable")
     if formal:
         body = task["body"]
         result.update(
@@ -77,12 +89,17 @@ def resume(exchange: Exchange, task_id: str) -> dict:
             result["warnings"].append("recovered_task_check_handoff_revision")
         if state in ("queued", "running", "review", "blocked"):
             try:
-                result["evidence"] = exchange.context_plan(task_id)["evidence"]
+                plan = exchange.context_plan(task_id)
+                result["evidence"] = plan["evidence"]
+                result["evidence_recheck"] = plan["evidence_recheck"]
             except ContextRouteError:
                 result["evidence"] = []
+                result["evidence_recheck"] = []
                 result["warnings"].append("context_unavailable")
             if exchange.get(task_id) != task:
                 raise ConnectorError("task changed during resume; read the task again")
+            if result["evidence_recheck"]:
+                result["warnings"].append("evidence_recheck_required")
     if formal and state in ("queued", "running") and result.get("question"):
         result["next_action"] = "Ask the operator about the open question before proceeding."
     # Keep handoff text, submission and independent review separate. A successful

@@ -756,28 +756,68 @@ class Exchange:
                 raise ConnectorError("review state changed")
         return self.get(task_id)
 
+    def _context_task_in_db(self, db, task_id: str) -> tuple[dict, str]:
+        row = db.execute("SELECT state, body FROM tasks WHERE id=?", (task_id,)).fetchone()
+        if row is not None:
+            if row["state"] not in ("queued", "running", "review", "blocked"):
+                raise ConnectorError("context access requires an active task")
+            body = json.loads(row["body"])
+            item = dict(id=task_id, kind="formal", state=row["state"], body=body)
+            return item, body["title"] + "\n" + body["goal"]
+        direction = directions.read(db, task_id)
+        if direction is not None:
+            scope = direction["scope"]
+            item = dict(
+                id=task_id,
+                kind="directed",
+                state="directed",
+                direction_revision=direction["revision"],
+                body={"kind": "directed", "scope": scope},
+            )
+            task_text = "\n".join([scope["goal"], *scope["files"], *scope["acceptance"]])
+            return item, task_text
+        raise ConnectorError(f"task not found: {task_id}")
+
     def _context_task(self, task_id: str) -> tuple[dict, str]:
-        item = self.get(task_id)
-        if item["state"] not in ("queued", "running", "review", "blocked"):
-            raise ConnectorError("context access requires an active task")
-        return item, item["body"]["title"] + "\n" + item["body"]["goal"]
+        with self.connect() as db:
+            db.execute("BEGIN")
+            return self._context_task_in_db(db, task_id)
 
     def context_plan(self, task_id: str) -> dict:
         item, task_text = self._context_task(task_id)
         plan = plan_context(str(self.project), task_text)
-        notes = task_evidence.current_findings(self, item, plan)
-        return dict(plan, evidence=notes, **self.context_history(task_id))
+        notes, recheck = task_evidence.inspect_findings(self, item, plan)
+        return dict(plan, evidence=notes, evidence_recheck=recheck, **self.context_history(task_id))
 
-    def context_share(self, task_id: str, read_id: str, finding: str, *, reader: str) -> dict:
+    def context_share(
+        self,
+        task_id: str,
+        read_id: str,
+        finding: str,
+        *,
+        reader: str,
+        supporting_read_ids: list[str] | None = None,
+    ) -> dict:
         if not isinstance(finding, str) or _HANDOFF_SECRET_PATTERN.search(finding):
             raise ConnectorError("remove suspected credentials from the finding")
-        return task_evidence.publish(self, task_id, read_id, finding, reader)
+        return task_evidence.publish(
+            self,
+            task_id,
+            read_id,
+            finding,
+            reader,
+            supporting_read_ids=supporting_read_ids,
+        )
 
     def context_history(self, task_id: str) -> dict:
         """Read bounded audit metadata, including after a task has ended; never read sources."""
-        self.get(task_id)
         with self.connect() as db:
             db.execute("BEGIN")
+            if (
+                db.execute("SELECT 1 FROM tasks WHERE id=?", (task_id,)).fetchone() is None
+                and directions.read(db, task_id) is None
+            ):
+                raise ConnectorError(f"task not found: {task_id}")
             loaded_total = db.execute(
                 "SELECT COUNT(*) FROM context_reads WHERE task_id=?", (task_id,)
             ).fetchone()[0]
@@ -872,14 +912,11 @@ class Exchange:
         read_id = uuid.uuid4().hex
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
-            current = db.execute(
-                "SELECT state, body FROM tasks WHERE id=?", (task_id,)
-            ).fetchone()
-            if (
-                current is None
-                or current["state"] not in ("queued", "running", "review", "blocked")
-                or current["body"] != json.dumps(item["body"], ensure_ascii=False)
-            ):
+            try:
+                current_item, _ = self._context_task_in_db(db, task_id)
+            except ConnectorError:
+                raise ConnectorError("task changed during context read") from None
+            if current_item["kind"] != item["kind"] or current_item["body"] != item["body"]:
                 raise ConnectorError("task changed during context read")
             db.execute(
                 "INSERT INTO context_reads VALUES (?,?,?,?,?,?,?)",
