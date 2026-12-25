@@ -2,6 +2,9 @@
 
 ## Unreleased · 开发中
 
+- 新增可选 2–6 成员冻结名单、显式宿主/型号、共享额度和手动 peer 绑定；冲突认领、缺复核者或不确定调用升级给操作者。默认双端协议及历史读取兼容。
+- Add opt-in frozen 2–6 peer rosters, explicit host/models, shared budgets and manual peer bindings; conflicting claims, missing reviewers and uncertain calls require operator action. Legacy pair runs remain compatible.
+
 - Add opt-in operator-selected JSON artifact verification with exact-version receipts, deadlines, cancellation and revocation; independent results never grant operator acceptance.
 - 新增操作者选定的 JSON 产物验证，回执绑定精确版本，支持截止、取消和撤权；独立结果不授予最终验收。
 

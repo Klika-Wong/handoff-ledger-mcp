@@ -1,0 +1,5 @@
+[
+  {"id": "alpha", "host": "codex", "model": "gpt-6-astra"},
+  {"id": "beta", "host": "codex", "model": "gpt-6-astra"},
+  {"id": "gamma", "host": "codex", "model": "gpt-6-astra"}
+]
