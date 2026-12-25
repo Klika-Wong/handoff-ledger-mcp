@@ -3,8 +3,10 @@ from __future__ import annotations
 
 from functools import wraps
 from pathlib import Path
+from typing import Annotated, Any
 
-from pydantic import StrictInt
+from mcp.types import ToolAnnotations
+from pydantic import Field, StrictInt
 
 from . import artifact_verifier, catchup, integrity, peers, team
 from .agent_memory import binding, client_store, pool_directories
@@ -15,9 +17,34 @@ from .context_routes import ContextRouteError
 from .evidence import EvidenceError
 from .exchange import ConnectorError, Exchange
 from .memory_flow import MemoryFlow, MemoryFlowError, _unlinked
-from .recall import active_rows, proposal_hints, recall
 from .pool_import import PoolImportError, scan_pool_tree
+from .recall import active_rows, proposal_hints, recall
 from .resume import resume
+from .schemas import (
+    ContextBlockOutput,
+    ContextCaptureOutput,
+    ContextCompressOutput,
+    ContextExpandOutput,
+    ContextPlanOutput,
+    ContextReadOutput,
+    ContextShareOutput,
+    ContextStatusOutput,
+    ContextWindowOutput,
+    HandoffStatusOutput,
+    MemoryFeedOutput,
+    MemoryProposeOutput,
+    MemorySearchOutput,
+    PrivateNoteOutput,
+    ProjectBriefOutput,
+    SharedCatalogOutput,
+    TaskClaimOutput,
+    TaskHandoffOutput,
+    TaskRecordOutput,
+    TaskResumeOutput,
+    TeamReadOutput,
+    TeamSubmitOutput,
+    TeamVerificationReceipt,
+)
 
 SERVER_INSTRUCTIONS = (
     "First check handoff_status and confirm the project. Use task_handoff(task_id='default') "
@@ -51,6 +78,61 @@ _DOMAIN_ERRORS = (
     ValueError,
     OSError,
 )
+
+# Explicit MCP ToolAnnotations for every tool exposed by this server.
+# Only strictly pure lookups set readOnlyHint=True; reads that record local
+# audit entries or lazily initialize local SQLite files set readOnlyHint=False.
+_PURE_READ_ONLY = ToolAnnotations(
+    readOnlyHint=True,
+    destructiveHint=False,
+    idempotentHint=True,
+    openWorldHint=False,
+)
+_LOCAL_IDEMPOTENT = ToolAnnotations(
+    readOnlyHint=False,
+    destructiveHint=False,
+    idempotentHint=True,
+    openWorldHint=False,
+)
+_LOCAL_MUTATING = ToolAnnotations(
+    readOnlyHint=False,
+    destructiveHint=False,
+    idempotentHint=False,
+    openWorldHint=False,
+)
+
+_TOOL_ANNOTATIONS: dict[str, ToolAnnotations] = {
+    # Pure read-only lookups (zero disk/audit mutations).
+    "handoff_status": _PURE_READ_ONLY,
+    "task_get": _PURE_READ_ONLY,
+    "context_plan": _PURE_READ_ONLY,
+    "team_read": _PURE_READ_ONLY,
+    "team_verification_receipts": _PURE_READ_ONLY,
+    # Local queries/updates that preserve logical state across repeated identical calls.
+    "project_brief": _LOCAL_IDEMPOTENT,
+    "task_resume": _LOCAL_IDEMPOTENT,
+    "memory_search": _LOCAL_IDEMPOTENT,
+    "context_search": _LOCAL_IDEMPOTENT,
+    "context_expand": _LOCAL_IDEMPOTENT,
+    "context_status": _LOCAL_IDEMPOTENT,
+    "shared_catalog": _LOCAL_IDEMPOTENT,
+    "private_recall": _LOCAL_IDEMPOTENT,
+    "context_share": _LOCAL_IDEMPOTENT,
+    # Local non-idempotent state transitions, append-only writes, or receipt generators.
+    "task_propose": _LOCAL_MUTATING,
+    "task_claim": _LOCAL_MUTATING,
+    "task_submit": _LOCAL_MUTATING,
+    "task_handoff": _LOCAL_MUTATING,
+    "context_read": _LOCAL_MUTATING,
+    "context_window": _LOCAL_MUTATING,
+    "memory_propose": _LOCAL_MUTATING,
+    "memory_feed": _LOCAL_MUTATING,
+    "context_capture": _LOCAL_MUTATING,
+    "context_compress": _LOCAL_MUTATING,
+    "private_note": _LOCAL_MUTATING,
+    "team_submit": _LOCAL_MUTATING,
+    "team_leave": _LOCAL_MUTATING,
+}
 
 
 def _load_mcp_server_class():
@@ -113,14 +195,8 @@ def build_server(
             except _DOMAIN_ERRORS as exc:
                 raise tool_error_cls(str(exc)) from None
 
-        # Only pure lookups. Resume and context reads can append audit records.
-        if fn.__name__ in {"handoff_status", "task_get", "context_plan", "team_read",
-                           "team_verification_receipts"}:
-            from mcp.types import ToolAnnotations
-
-            hints = ToolAnnotations(readOnlyHint=True, destructiveHint=False)
-            return server.tool(annotations=hints)(wrapped)
-        return server.tool()(wrapped)
+        hints = _TOOL_ANNOTATIONS[fn.__name__]
+        return server.tool(annotations=hints)(wrapped)
 
     def _memory() -> MemoryFlow:
         return MemoryFlow(str(exchange.project), memory_dir=memory_dir)
@@ -140,8 +216,13 @@ def build_server(
         return requested
 
     @register_tool
-    def handoff_status() -> dict:
-        """Get the bound project path, active handoff threads, formal tasks, and protocol boundaries."""
+    def handoff_status() -> HandoffStatusOutput:
+        """Inspect this server's local repository path, agent identity, archive policy, active handoff topics, formal tasks, directions, peer listeners, and team runs.
+
+        Call first at session start to confirm the active repository and discover topic or task IDs.
+        Use project_brief for PROJECT_CONTEXT.md and pinned decisions, or context_status for archive block counts.
+        Pure read-only local lookup with no side effects; confirms acceptance is controller_only.
+        """
         return dict(
             project=str(exchange.project),
             agent=agent,
@@ -165,35 +246,90 @@ def build_server(
         )
 
     @register_tool
-    def team_read(run_id: str, revision: StrictInt | None = None) -> dict:
-        """Read team evidence and independent verification. Neither grants operator acceptance.
-        Use revision for a published round's original answers; verification is for current artifacts.
+    def team_read(
+        run_id: Annotated[str, Field(description="Team run identifier listed in handoff_status.teams.")],
+        revision: Annotated[
+            StrictInt | None,
+            Field(description="Optional past published round number (1 .. current_revision - 1) to inspect historical peer answers."),
+        ] = None,
+    ) -> TeamReadOutput:
+        """Read a multi-peer team run's board, turn log, budget, pending peers, and latest independent verification summary.
+
+        Use for collaborative team runs instead of task_get (single formal task) or task_handoff (ad-hoc topic);
+        call team_verification_receipts for paginated verification history. Pure read-only lookup that never grants
+        operator acceptance; fails if run_id is unknown, revision is out of range, or peer/host mismatches the roster.
         """
         return team.read(exchange, run_id, requested_peer, revision,
                          host=agent if team_peer is not None else None)
 
     @register_tool
-    def team_verification_receipts(run_id: str, before: StrictInt | None = None) -> list[dict]:
-        """Read up to 50 independent verification receipts, newest first. Page with the last seq.
-        Stale/revoked receipts cannot verify current artifacts. Never starts or authorizes a runner.
+    def team_verification_receipts(
+        run_id: Annotated[str, Field(description="Team run identifier whose verification receipts to list.")],
+        before: Annotated[
+            StrictInt | None,
+            Field(description="Optional positive receipt seq cursor; returns up to 50 older receipts with seq < before."),
+        ] = None,
+    ) -> list[TeamVerificationReceipt]:
+        """List up to 50 independent verification receipts for a team run, newest first.
+
+        Use instead of team_read when auditing historical or superseded verification attempts; paginate older entries
+        by passing the last receipt's seq as before. Pure read-only lookup that never starts runners or grants
+        operator acceptance; stale, revoked, or cancelled receipts report status='not_run'.
         """
         return artifact_verifier.history(exchange, run_id, before=before)
 
     if agent in ("codex", "antigravity") and not instance:
         @register_tool
-        def team_submit(run_id: str, revision: StrictInt, answer: dict) -> dict:
-            """Contribute only the bound actor's requested manual turn from team_read. Never starts hosts."""
+        def team_submit(
+            run_id: Annotated[str, Field(description="Active manual team run identifier from handoff_status or team_read.")],
+            revision: Annotated[
+                StrictInt,
+                Field(description="Exact current board revision read from team_read for optimistic concurrency."),
+            ],
+            answer: Annotated[
+                dict[str, Any],
+                Field(description="Structured JSON object matching the schema returned in team_read.format."),
+            ],
+        ) -> TeamSubmitOutput:
+            """Submit this bound actor's manual turn answer for the current team round.
+
+            Call only when team_read returns a pending turn and format for this actor; use task_submit for formal
+            single-worker tasks. Records one turn locally without launching external hosts; fails on stale revision,
+            non-member identity, exhausted budget, or answer schema mismatch.
+            """
             return team.submit(exchange, run_id, requested_peer, revision, answer, host=agent)
 
     if team_peer is not None:
         @register_tool
-        def team_leave(run_id: str, reason: str) -> dict:
-            """Leave this bound peer's manual roster run; unfinished work requires operator action."""
+        def team_leave(
+            run_id: Annotated[str, Field(description="Active roster team run identifier to leave.")],
+            reason: Annotated[str, Field(description="Short explanation of why this peer is leaving the run.")],
+        ) -> TeamReadOutput:
+            """Mark this bound roster peer as having left a manual team run.
+
+            Use only when this peer cannot complete further turns; unfinished work pauses for operator action rather
+            than auto-reassigning. Non-destructive local state update returning the updated board; fails if run_id is
+            unknown or this peer is not on the frozen roster.
+            """
             return team.unavailable(exchange, run_id, requested_peer, reason, leaving=True, host=agent)
 
     @register_tool
-    def project_brief(question: str = "", remaining_chars: int | None = None) -> dict:
-        """Read the project brief and active handoffs. A question or remaining space tunes the optional memory budget."""
+    def project_brief(
+        question: Annotated[
+            str,
+            Field(description="Optional current task or question text used to rank related active project memories."),
+        ] = "",
+        remaining_chars: Annotated[
+            int | None,
+            Field(description="Optional remaining context character budget to scale recalled memory bodies (defaults to 1200 chars when omitted)."),
+        ] = None,
+    ) -> ProjectBriefOutput:
+        """Read PROJECT_CONTEXT.md (if present), pinned and active project decisions within budget, and up to 10 active handoff topics.
+
+        Call at session start for curated project orientation; use handoff_status for full task and policy inventory,
+        task_resume to resume a single topic, or memory_search for keyword queries and omitted decisions. Tolerates a
+        missing brief (available=false) and logs one local memory-read audit entry.
+        """
         budget = (
             memory_budget({}, question, remaining_chars=remaining_chars)
             if question or remaining_chars is not None
@@ -213,16 +349,22 @@ def build_server(
 
     @register_tool
     def task_propose(
-        title: str,
-        goal: str,
-        files: list[str],
-        acceptance: list[str],
-    ) -> dict:
-        """Propose work that requires operator approval. Returns a draft, not permission to edit.
+        title: Annotated[str, Field(description="Short human-readable task title.")],
+        goal: Annotated[str, Field(description="Concrete objective and desired outcome for the proposed work.")],
+        files: Annotated[
+            list[str],
+            Field(description="1 to 30 existing project-relative file paths forming the strict allowlist."),
+        ],
+        acceptance: Annotated[
+            list[str],
+            Field(description="1 to 20 concrete acceptance criteria checked during operator review."),
+        ],
+    ) -> TaskRecordOutput:
+        """Draft a strict-mode formal task with allowlisted files and acceptance criteria for human approval.
 
-        Supply 1–30 existing project-relative files and 1–20 acceptance conditions.
-        Wait for the operator to approve the scope with hl approve. Use task_get
-        to check for queued state before calling task_claim.
+        Use only when opt-in strict SHA-256 verification is desired instead of task_handoff (zero-friction checkpoints)
+        or memory_propose (long-lived decisions). Persists a local draft (never grants edit permission); wait for
+        operator `hl approve` and verify state=='queued' via task_get before calling task_claim.
         """
         return exchange.propose_task(
             title=title,
@@ -233,79 +375,128 @@ def build_server(
         )
 
     @register_tool
-    def task_get(task_id: str) -> dict:
-        """Read a formal task's goal, allowlisted files, acceptance criteria, baseline hashes, and review state."""
+    def task_get(
+        task_id: Annotated[str, Field(description="32-hex formal strict-mode task ID from task_propose or handoff_status.tasks.")],
+    ) -> TaskRecordOutput:
+        """Read a formal strict-mode task's goal, allowlisted files, acceptance criteria, baseline SHA-256 hashes, and review state.
+
+        Call before task_claim to verify state=='queued' and baselines, or after task_submit to inspect review verdicts;
+        use task_handoff or task_resume for Quick topics and context_read for routed files. Pure read-only lookup that
+        never exposes private claim tokens; fails if task_id is unknown.
+        """
         return exchange.get(task_id)
 
     @register_tool
-    def task_claim(task_id: str, worker: str = "") -> dict:
-        """Claim an approved, queued task before editing its files.
+    def task_claim(
+        task_id: Annotated[str, Field(description="Queued formal task ID confirmed via task_get.")],
+        worker: Annotated[
+            str,
+            Field(description="Optional worker identity claiming the task; defaults to the server's bound agent/instance and must match when bound to an instance."),
+        ] = "",
+    ) -> TaskClaimOutput:
+        """Claim an approved queued strict-mode task and receive a one-time private claim token before editing allowlisted files.
 
-        Pass the ID from task_get. An empty worker uses the bound agent if set.
-        Changed baselines require a fresh task. Keep the returned claim private
-        and pass it only to task_submit.
+        Prerequisite: confirm state=='queued' with task_get; pass the returned private claim only to task_submit and
+        never log or share it. Transitions queued to running once (not idempotent); fails if baselines drifted on disk,
+        task is not queued, or worker mismatches a bound instance.
         """
         if instance and worker and worker != client:
             raise ValueError("worker must match bound instance")
         return exchange.claim(task_id, worker or client or "worker")
 
     @register_tool
-    def task_submit(task_id: str, claim: str, summary: str) -> dict:
-        """Submit a running task for review, using the claim from task_claim.
+    def task_submit(
+        task_id: Annotated[str, Field(description="Running formal task ID previously claimed with task_claim.")],
+        claim: Annotated[str, Field(description="One-time private claim credential returned by task_claim.")],
+        summary: Annotated[
+            str,
+            Field(description="Concise report of code changes and test results; never include the private claim value."),
+        ],
+    ) -> TaskRecordOutput:
+        """Submit completed strict-mode work for independent operator review (`hl review`), hashing all allowlisted files.
 
-        Include changes and test results in summary. Omit the private claim value.
-        The server hashes the approved files and moves the task to review.
-        Submission does not accept the result. The operator uses hl review.
+        Prerequisite: hold the private claim from task_claim; use task_handoff for in-progress checkpoints rather than
+        submitting early. Transitions running to review once (not idempotent) and never grants acceptance; fails on
+        invalid claim, wrong state, or missing allowlisted files.
         """
         return exchange.submit(task_id, claim, summary)
 
     @register_tool
     def task_handoff(
-        task_id: str = "default",
-        summary: str | None = None,
-        revision: int = 0,
-        files: list[str] | None = None,
-        progress: dict[str, str] | None = None,
-        checks: list[dict] | None = None,
-        expected_fingerprint: str | None = None,
-        at_revision: int | None = None,
-        history: bool = False,
-        before: int | None = None,
-        direction_revision: int | None = None,
-        proposal: dict | None = None,
-        planned_files: list[str] | None = None,
-        memory_refs: list[dict] | None = None,
-        append: bool = False,
-        restore_revision: StrictInt | None = None,
-    ) -> dict:
-        """Resume a topic or save a checkpoint. Never runs commands or approves work.
+        task_id: Annotated[
+            str,
+            Field(description="Handoff topic ID (default 'default') or formal task ID to read or update."),
+        ] = "default",
+        summary: Annotated[
+            str | None,
+            Field(description="Checkpoint summary to save (write mode); omit or pass null to read the latest checkpoint."),
+        ] = None,
+        revision: Annotated[
+            int,
+            Field(description="Optimistic-lock base revision last read (0 for first save); stale values fail with a conflict error."),
+        ] = 0,
+        files: Annotated[
+            list[str] | None,
+            Field(description="Optional list of up to 30 project-relative paths to SHA-256 hash; omit to auto-scan Git changes."),
+        ] = None,
+        progress: Annotated[
+            dict[str, str] | None,
+            Field(description="Optional structured progress text fields: goal, done, decisions, attempts, pending, next, question (reserve question for operator decisions)."),
+        ] = None,
+        checks: Annotated[
+            list[dict[str, Any]] | None,
+            Field(description="Optional list of reported check records, each with command (str), exit_code (int or null if not run), and optional result text."),
+        ] = None,
+        expected_fingerprint: Annotated[
+            str | None,
+            Field(description="Optional receipt fingerprint from a prior read/test run; write fails if current files no longer match."),
+        ] = None,
+        at_revision: Annotated[
+            int | None,
+            Field(description="Optional historical revision number to inspect read-only (cannot combine with writes)."),
+        ] = None,
+        history: Annotated[
+            bool,
+            Field(description="When true, return up to 50 recent revision summaries read-only; cannot combine with write fields."),
+        ] = False,
+        before: Annotated[
+            int | None,
+            Field(description="Pagination cursor for history=true; returns revisions older than this revision number."),
+        ] = None,
+        direction_revision: Annotated[
+            int | None,
+            Field(description="Required on writes to directed Quick topics: pass direction.revision from the latest read."),
+        ] = None,
+        proposal: Annotated[
+            dict[str, Any] | None,
+            Field(description="Optional directed-topic change request {field: goal|files|acceptance, proposed, reason, risk}; awaits operator decision."),
+        ] = None,
+        planned_files: Annotated[
+            list[str] | None,
+            Field(description="Optional project-relative paths to validate against direction.scope when reading a directed topic."),
+        ] = None,
+        memory_refs: Annotated[
+            list[dict[str, Any]] | None,
+            Field(description="Optional task memory citations [{entry_id, seq, quote}] verified against task-scoped memory."),
+        ] = None,
+        append: Annotated[
+            bool,
+            Field(description="When true, merge an additive update onto base revision so concurrent additions survive; overlapping progress keys still require reconciliation."),
+        ] = False,
+        restore_revision: Annotated[
+            StrictInt | None,
+            Field(description="Optional prior revision number to copy forward as a new revision (pass with current revision; never changes workspace files or reuses old checks)."),
+        ] = None,
+    ) -> TaskHandoffOutput:
+        """Read, save, append, restore, or list history for an optimistic-locked handoff checkpoint with an automatic SHA-256 file receipt.
 
-        Omit summary to recheck the latest note. Use history=true for 50 recent
-        versions (before paginates), or at_revision to inspect one. Historical
-        notes must not be used as permissions. Read recommended_action and
-        recheck_reasons before relying on reported tests.
-        Active operator-started listeners may process shared topic updates. See
-        handoff_status.peers before sharing. Private notes never trigger listeners.
-        With append=true send only an addition and the base revision. Concurrent
-        additions survive. Overlapping progress edits require reconciliation.
-        Cite task memory with memory_refs=[{entry_id, seq, quote}] copied exactly
-        into the note. For recovery pass only restore_revision and the current
-        revision (plus files and applicable direction_revision). Restoring adds
-        a new revision without reusing historical checks or changing any files.
-        To save, pass summary, the last revision (zero initially), and optionally
-        up to 30 project-relative files (default Git changes). Progress accepts
-        text fields goal, done, decisions, attempts, pending, next and question.
-        Reserve question for a decision requiring the operator. Each checks item
-        needs command and exit_code (null if not run), plus optional result text.
-        Pass the prior fingerprint to require a matching snapshot after tests.
-
-        For directed Quick topics, read with optional planned_files to check exact
-        paths. Include direction.revision as direction_revision on every save.
-        Work autonomously within direction.scope, even while a change is pending.
-        To request a change, save proposal instead of progress.question. Include
-        field (goal/files/acceptance), proposed (full replacement string for
-        goal or list for files/acceptance), reason and risk. Only the operator
-        decides. Never treat a pending request or an agent note as approval.
+        Omit summary to read the latest note (or set history=true / at_revision for historical views); pass summary and
+        the last revision (0 initially) to save, append=true for concurrent additions, or restore_revision to recover.
+        Prefer task_resume for catch-up with memory recall and warnings, handoff_status to list topics, or task_submit
+        for formal strict tasks. Never executes commands or grants approval; stale revision, fingerprint mismatch, or
+        wrong direction_revision fails cleanly without overwriting. Inspect receipt.verified, coverage, changed,
+        missing, recommended_action, and recheck_reasons before relying on reported tests; shared writes may notify
+        active handoff_status.peers listeners.
         """
         if history:
             if append or memory_refs is not None or restore_revision is not None:
@@ -324,17 +515,27 @@ def build_server(
         )
 
     @register_tool
-    def task_resume(task_id: str = "default", remaining_chars: int | None = None,
-                    since_revision: StrictInt | None = None, after_seq: StrictInt | None = None) -> dict:
-        """Read progress, direction, evidence freshness and formal review state.
+    def task_resume(
+        task_id: Annotated[str, Field(description="Handoff topic ID (default 'default') or formal task ID to resume.")] = "default",
+        remaining_chars: Annotated[
+            int | None,
+            Field(description="Optional remaining context character budget limiting automatically recalled memory bodies."),
+        ] = None,
+        since_revision: Annotated[
+            StrictInt | None,
+            Field(description="Optional cursor (start at 0) to fetch incremental handoff changes; paginate with changes.next_revision while has_more."),
+        ] = None,
+        after_seq: Annotated[
+            StrictInt | None,
+            Field(description="Optional cursor (start at 0) to fetch incremental task-scoped memory events; paginate with task_memory.next_seq while has_more."),
+        ] = None,
+    ) -> TaskResumeOutput:
+        """Resume a handoff topic or formal task with full summary, live SHA-256 receipt, warnings, shared evidence freshness, and budgeted memory recall.
 
-        Respect direction.scope, leaving proposed changes pending for the operator.
-        The full handoff summary is included. Use task_handoff for check reports. remaining_chars limits
-        optional memory bodies in automatic recall only. For peer updates, pass
-        since_revision and/or after_seq (start at 0). Page each independently via
-        changes.next_revision and task_memory.next_seq while has_more. Retrieve
-        truncated records by task_id, entry_id and stage with memory_search.
-        Candidates and historical notes never authorize actions.
+        Prefer this over task_handoff when picking up work from another agent or polling peer updates via since_revision
+        and after_seq; use task_handoff to write checkpoints or inspect raw check commands, and memory_search to fetch
+        truncated entries. Non-destructive local read logging one memory-read audit entry; fails if task_id is unknown
+        or mutates mid-read. Candidates and historical notes never authorize actions.
         """
         result = resume(exchange, task_id)
         scope = result.get("direction", {}).get("scope", result)
@@ -352,15 +553,23 @@ def build_server(
 
     @register_tool
     def context_window(
-        task_id: str, source: str, source_sha256: str, brief_sha256: str,
-        query: str = "", cursor: int = 0, size: int = 600,
-        held_excerpt_sha256: str | None = None,
-    ) -> dict:
-        """Read 1..1200 characters of a planned formal or directed-topic source. Use next or next_match as cursor, lines are one-based.
+        task_id: Annotated[str, Field(description="Active formal task ID or directed topic ID from context_plan.")],
+        source: Annotated[str, Field(description="Project-relative source path returned in context_plan.sources.")],
+        source_sha256: Annotated[str, Field(description="Exact 64-hex SHA-256 digest of source returned by context_plan.")],
+        brief_sha256: Annotated[str, Field(description="Exact 64-hex SHA-256 digest of PROJECT_CONTEXT.md returned by context_plan.")],
+        query: Annotated[str, Field(description="Optional substring to locate inside source; empty string reads from cursor.")] = "",
+        cursor: Annotated[int, Field(description="Zero-based character offset to start reading from (use next or next_match to paginate).")] = 0,
+        size: Annotated[int, Field(description="Requested window length in characters (1 to 1200, default 600).")] = 600,
+        held_excerpt_sha256: Annotated[
+            str | None,
+            Field(description="Optional 64-hex excerpt_sha256 from a prior read; pass ONLY if you still hold that exact text to receive a compact unchanged receipt."),
+        ] = None,
+    ) -> ContextWindowOutput:
+        """Read a bounded 1 to 1200 character window or query match from a hash-pinned source file returned by context_plan.
 
-        Only pass held_excerpt_sha256 from a prior read if you still hold that exact text.
-        Receive a compact unchanged receipt when source, range, task and scope still match.
-        Omit it to always receive text. A nonempty held window's new read_id is shareable.
+        Prefer this over context_read for targeted passages and token savings, and pass its read_id to context_share
+        to publish a grounded peer claim; use context_expand for archived blocks. Appends a local context_reads receipt
+        row per call (non-destructive); fails on hash mismatch, changed brief/source (re-run context_plan), or out-of-range size.
         """
         return exchange.context_read(
             task_id, source, source_sha256, brief_sha256,
@@ -371,16 +580,23 @@ def build_server(
     if client:
         @register_tool
         def context_share(
-            task_id: str,
-            read_id: str,
-            finding: str,
-            supporting_read_ids: list[str] | None = None,
-        ) -> dict:
-            """Share a non-sensitive agent claim (<=240 chars) from your own context_window receipt(s).
+            task_id: Annotated[str, Field(description="Active formal task ID or directed topic ID matching the window receipt(s).")],
+            read_id: Annotated[str, Field(description="32-hex read_id returned by your own nonempty context_window call on this task.")],
+            finding: Annotated[
+                str,
+                Field(description="Non-sensitive agent claim up to 240 characters; pass empty string '' to retract a published finding."),
+            ],
+            supporting_read_ids: Annotated[
+                list[str] | None,
+                Field(description="Optional list of up to 3 additional distinct 32-hex context_window read_ids from the same agent and task."),
+            ] = None,
+        ) -> ContextShareOutput:
+            """Publish or retract a short non-sensitive agent claim anchored to your own context_window receipt(s).
 
-            Optional supporting_read_ids binds up to 3 additional receipts from the same task and
-            agent. Empty text retracts the finding. Shared findings are agent claims only (never
-            approval or independent verification); source hashes establish freshness only.
+            Prerequisite: obtain read_id (and optional supporting_read_ids) via context_window as the same bound agent
+            so peers see the finding in context_plan and task_resume; use memory_propose for long-lived decisions.
+            Published findings carry verification_status='agent_claim' (never approval or independent verification);
+            fails if credentials are detected, receipt ownership mismatches, or source hashes changed.
             """
             return exchange.context_share(
                 task_id,
@@ -391,24 +607,33 @@ def build_server(
             )
 
     @register_tool
-    def context_plan(task_id: str) -> dict:
-        """Match an active formal task or directed topic against PROJECT_CONTEXT.md routes; return pointers, hashes, live claims and stale recheck flags."""
+    def context_plan(
+        task_id: Annotated[str, Field(description="Active formal task ID or directed topic ID to route against PROJECT_CONTEXT.md.")],
+    ) -> ContextPlanOutput:
+        """Match an active formal task or directed topic against PROJECT_CONTEXT.md routes and return verified file pointers, SHA-256 hashes, live shared claims, and stale recheck flags.
+
+        Always call before context_window or context_read to obtain pinned source_sha256 and brief_sha256 hashes
+        (never returns file bodies); use project_brief for general repo overview or context_search for archived blocks.
+        Pure read-only lookup; returns available=false when no brief exists and fails if task_id is unknown or inactive.
+        """
         return exchange.context_plan(task_id)
 
     @register_tool
     def context_read(
-        task_id: str,
-        source: str,
-        source_sha256: str,
-        brief_sha256: str,
-        held_excerpt_sha256: str | None = None,
-    ) -> dict:
-        """Read a source returned by context_plan and log the access.
+        task_id: Annotated[str, Field(description="Active formal task ID or directed topic ID from context_plan.")],
+        source: Annotated[str, Field(description="Project-relative file path listed in context_plan.sources.")],
+        source_sha256: Annotated[str, Field(description="Exact 64-hex SHA-256 digest of source returned by context_plan.")],
+        brief_sha256: Annotated[str, Field(description="Exact 64-hex SHA-256 digest of PROJECT_CONTEXT.md returned by context_plan.")],
+        held_excerpt_sha256: Annotated[
+            str | None,
+            Field(description="Optional 64-hex excerpt_sha256 from a prior read; pass ONLY if you still hold that exact full text to skip resending it when unchanged."),
+        ] = None,
+    ) -> ContextReadOutput:
+        """Read a complete routed source file (up to 32 KiB) pinned by source_sha256 and brief_sha256 from context_plan.
 
-        Pass its task ID, source path and both hashes unchanged. Optionally pass
-        held_excerpt_sha256 from a prior read only if you still hold that exact text,
-        to skip resending it when unchanged. Omit it to always receive the full source.
-        If the source or brief changed, refresh the plan before reading again.
+        Prerequisite: call context_plan first for exact hashes; prefer context_window for short passages or
+        context_expand for archived blocks. Appends a local context_reads audit entry on each call (non-destructive);
+        fails on hash mismatch or file/brief modification (refresh context_plan before retrying).
         """
         return exchange.context_read(
             task_id,
@@ -419,17 +644,42 @@ def build_server(
         )
 
     @register_tool
-    def memory_search(query: str = "", stage: str = "active", limit: int = 20,
-                      entry_id: str | None = None, decisions_only: bool = False, offset: int = 0,
-                      task_id: str | None = None) -> dict:
-        """Search project memory. The default active stage contains confirmed entries.
+    def memory_search(
+        query: Annotated[
+            str,
+            Field(description="FTS5 search query text; leave empty to browse entries in stage, and omit when entry_id or decisions_only is set."),
+        ] = "",
+        stage: Annotated[
+            str,
+            Field(description="Lifecycle stage filter: 'active' (confirmed, default), 'candidate' (pending), 'retired', 'superseded', or '' for all stages."),
+        ] = "active",
+        limit: Annotated[
+            int,
+            Field(description="Maximum entries to return (default 20; must be 1 to 50 when decisions_only=true)."),
+        ] = 20,
+        entry_id: Annotated[
+            str | None,
+            Field(description="Optional exact entry ID to fetch one full record (including clipped decisions); cannot combine with query."),
+        ] = None,
+        decisions_only: Annotated[
+            bool,
+            Field(description="When true, paginate active decisions and agreements via offset and limit 1..50 (requires stage='active' and empty query/entry_id)."),
+        ] = False,
+        offset: Annotated[
+            int,
+            Field(description="Zero-based pagination offset used only with decisions_only=true."),
+        ] = 0,
+        task_id: Annotated[
+            str | None,
+            Field(description="Optional exact task ID to restrict search to task-scoped memories; omit for project-wide memory."),
+        ] = None,
+    ) -> MemorySearchOutput:
+        """Search or browse this project's append-only flowing memory via SQLite FTS5, fetch one exact entry, or paginate confirmed decisions.
 
-        An empty query browses entries. An empty stage searches all stages,
-        including unconfirmed candidates. Check the stage before relying on a result.
-        Supply entry_id instead of query for an exact record, including clipped decisions.
-        Use decisions_only=true and offset to page through active decisions and agreements.
-        Supply task_id to search only the exact task. Omit it for project records.
-        The server records the read. Use private_recall for client notes.
+        Use for project or task decisions, lessons, and facts; use memory_feed for cursor-based incremental event
+        polling, context_search for archived context blocks, shared_catalog for cross-project pools, or private_recall
+        for client-private notes. Defaults to confirmed stage='active' (stage='' includes unconfirmed candidates—check
+        each entry's stage before relying on it); logs one local memory-read audit entry and fails on invalid filter mixes.
         """
         scope = integrity.task_scope(task_id) if task_id is not None else "project"
         if decisions_only:
@@ -455,20 +705,35 @@ def build_server(
 
     @register_tool
     def memory_propose(
-        kind: str,
-        title: str,
-        body: str,
-        actor: str = "",
-        fact_time: str = "unknown",
-        task_id: str | None = None,
-        identifiers: list[str] | None = None,
-    ) -> dict:
-        """Save a project memory candidate for operator confirmation.
+        kind: Annotated[
+            str,
+            Field(description="Memory category: one of 'fact', 'decision', 'agreement', 'lesson', 'risk', or 'preference'."),
+        ],
+        title: Annotated[str, Field(description="Concise searchable headline summarizing the memory entry.")],
+        body: Annotated[str, Field(description="Detailed factual content, rationale, or rule to persist.")],
+        actor: Annotated[
+            str,
+            Field(description="Optional fallback author label when server is anonymous; ignored when a bound --agent identity is set."),
+        ] = "",
+        fact_time: Annotated[
+            str,
+            Field(description="Optional ISO-8601 date/timestamp when the fact was observed, or 'unknown' (default)."),
+        ] = "unknown",
+        task_id: Annotated[
+            str | None,
+            Field(description="Optional task ID to isolate this entry to task-scoped memory; omit for project-wide memory."),
+        ] = None,
+        identifiers: Annotated[
+            list[str] | None,
+            Field(description="Optional distinctive code/ticket tokens copied verbatim from body (requires task_id) to block cross-task misattribution."),
+        ] = None,
+    ) -> MemoryProposeOutput:
+        """Append a candidate long-lived memory entry to this project's (or a task's) append-only log for operator confirmation (`hl approve`).
 
-        Use kind fact, decision, agreement, lesson, risk or preference. Other clients
-        can see proposals before approval. Use private_note for client-specific work.
-        Set task_id for task records. List distinctive codes copied from the body
-        in identifiers to reject accidental reuse on another task.
+        Use for durable facts, decisions, agreements, lessons, risks, or preferences; use private_note for client-only
+        scratch notes, task_propose for formal work scopes, or context_capture for raw context archiving. Non-destructive
+        append-only write returning event metadata plus duplicate/conflict hints; peers can see proposals immediately,
+        but entries remain unconfirmed candidates until approved by the operator.
         """
         memory = _memory()
         payload = {"title": title, "body": body}
@@ -488,15 +753,30 @@ def build_server(
         return dict(event, **hints)
 
     @register_tool
-    def memory_feed(reader_id: str, advance: bool = True, ack_seq: StrictInt | None = None,
-                    task_id: str | None = None) -> dict:
-        """Read project memory events since this reader's last cursor.
+    def memory_feed(
+        reader_id: Annotated[
+            str,
+            Field(description="Stable consumer cursor name (scoped automatically under the bound client); first call starts at seq 0."),
+        ],
+        advance: Annotated[
+            bool,
+            Field(description="When true (default), persists the cursor to next_cursor after reading; set false to preview without advancing or to use ack_seq."),
+        ] = True,
+        ack_seq: Annotated[
+            StrictInt | None,
+            Field(description="Optional exact integer seq from a prior preview's next_cursor (requires advance=false) to commit that batch while previewing newer events."),
+        ] = None,
+        task_id: Annotated[
+            str | None,
+            Field(description="Optional task ID for an isolated task-only event feed and cursor; omit for project-wide memory events."),
+        ] = None,
+    ) -> MemoryFeedOutput:
+        """Poll append-only project or task memory events chronologically since this reader's persisted cursor.
 
-        Supply task_id to use a separate, task-only feed. Omit for project events.
-        Reuse a stable reader_id within the bound client. Results include proposals,
-        not just confirmed decisions. The default advances the cursor. Set advance
-        to false to preview, then pass advance=false and ack_seq=next_cursor after
-        processing. This acknowledges only the prior batch and previews newer events.
+        Use for incremental event catch-up instead of memory_search (full-text or stage lookup); events are never
+        deleted and include unconfirmed proposals as well as approvals. Default advance=true mutates the stored cursor
+        server-side; set advance=false to preview, then pass advance=false with ack_seq=next_cursor to acknowledge safely.
+        Fails on empty/invalid reader_id or non-integer/out-of-range ack_seq.
         """
         prefix, separator, _ = reader_id.partition("/")
         if not reader_id.strip() or (not client and separator and ":" in prefix):
@@ -509,80 +789,125 @@ def build_server(
 
     @register_tool
     def context_capture(
-        content: str,
-        task_id: str | None = None,
-        session_id: str | None = None,
-    ) -> dict:
-        """Save 1–32768 characters of original context in the local project archive.
+        content: Annotated[str, Field(description="Non-empty raw text (1 to 32768 characters) to store verbatim as a tier-0 block; avoid credentials.")],
+        task_id: Annotated[
+            str | None,
+            Field(description="Optional task scope filter (1 to 128 chars); required when server runs with --instance unless --archive-task is bound."),
+        ] = None,
+        session_id: Annotated[
+            str | None,
+            Field(description="Optional session scope identifier (1 to 128 chars) to isolate retrieval and compression within one session."),
+        ] = None,
+    ) -> ContextCaptureOutput:
+        """Store 1 to 32768 characters of raw text as a lossless tier-0 block in this project's local context archive.
 
-        Pass task_id or session_id to scope retrieval. Returns a new tier-0 ID.
-        To retrieve existing text, use context_search instead. Avoid sensitive content.
+        Use to preserve verbose logs or working context before compacting with context_compress; use context_search or
+        context_expand to retrieve archived blocks, memory_propose for durable decisions, or private_note for private
+        scratch notes. Non-destructive insert returning a new 32-hex ID (repeated captures create distinct blocks and
+        never modify files); fails on empty/oversized text or archive scope policy violation.
         """
         return _archive().capture(content, _task(task_id), session_id)
 
     @register_tool
     def context_compress(
-        source_ids: list[str],
-        summary: str,
-        task_id: str | None = None,
-        session_id: str | None = None,
-    ) -> dict:
-        """Add a summary while preserving the original blocks for context_expand.
+        source_ids: Annotated[
+            list[str],
+            Field(description="1 to 100 unique 32-hex block IDs at the same tier (0, 1, or 2) and matching task/session scope."),
+        ],
+        summary: Annotated[str, Field(description="Caller-authored summary text (1 to 32768 characters) representing the combined source blocks.")],
+        task_id: Annotated[
+            str | None,
+            Field(description="Optional task scope assertion (1 to 128 chars); if set, all source_ids must belong to this exact task scope."),
+        ] = None,
+        session_id: Annotated[
+            str | None,
+            Field(description="Optional session scope assertion (1 to 128 chars); if set, all source_ids must belong to this exact session scope."),
+        ] = None,
+    ) -> ContextCompressOutput:
+        """Store a tier 1 to 3 summary block linked to 1 to 100 same-tier archive blocks while preserving all originals for lossless context_expand.
 
-        Pass 1–100 distinct IDs of the same tier and task/session scope, plus
-        your own summary (1–32768 characters). Optional scope must match.
-        Returns the new block ID and source links. Tier 3 cannot be compressed.
+        Use after context_capture (or lower-tier context_compress) to hierarchically compact working context; original
+        blocks are never deleted or overwritten. Non-destructive insert returning the new summary ID and linked
+        source_ids; fails if any ID is missing, tiers or scopes differ, or sources are already tier 3.
         """
         return _archive().compress(source_ids, summary, _task(task_id), session_id)
 
     @register_tool
     def context_search(
-        query: str,
-        limit: int = 20,
-        task_id: str | None = None,
-        session_id: str | None = None,
-    ) -> list[dict]:
-        """Find text in archived context, newest first. Use memory_search for decisions.
+        query: Annotated[str, Field(description="Case-insensitive substring (1 to 200 characters) matched against archived block content.")],
+        limit: Annotated[int, Field(description="Maximum matching blocks to return (1 to 50, default 20), ordered newest first.")] = 20,
+        task_id: Annotated[
+            str | None,
+            Field(description="Optional task scope filter combined with session_id via logical AND; required under --instance unless --archive-task is bound."),
+        ] = None,
+        session_id: Annotated[
+            str | None,
+            Field(description="Optional session scope filter combined with task_id via logical AND."),
+        ] = None,
+    ) -> list[ContextBlockOutput]:
+        """Search archived context blocks in this project by case-insensitive substring, returning matches newest first.
 
-        Supply 1–200 characters for a case-insensitive substring search. Limit
-        results to 1–50 (default 20). Optional task_id and session_id narrow
-        the scope. Pass a matching block ID to context_expand for its sources.
+        Use to find captured or compressed archive blocks before calling context_expand; use memory_search for project
+        decisions and lessons, context_read for routed repository files, or shared_catalog for cross-project pools.
+        Non-destructive local query (initializes archive SQLite DB if absent); fails if query or limit is out of bounds.
         """
         return _archive().search(query, limit, _task(task_id), session_id)
 
     @register_tool
     def context_expand(
-        block_id: str,
-        recursive: bool = False,
-        task_id: str | None = None,
-        session_id: str | None = None,
-    ) -> dict:
-        """Read an archived block by ID from context_search or context_capture.
+        block_id: Annotated[str, Field(description="32-hex archive block ID returned by context_capture, context_compress, or context_search.")],
+        recursive: Annotated[
+            bool,
+            Field(description="When false (default), returns only this block and its direct source_ids; when true, expands the nested source tree up to 100 blocks total."),
+        ] = False,
+        task_id: Annotated[
+            str | None,
+            Field(description="Optional task scope check; when set, fails if the block or any expanded source belongs to a different task."),
+        ] = None,
+        session_id: Annotated[
+            str | None,
+            Field(description="Optional session scope check; when set, fails if the block or any expanded source belongs to a different session."),
+        ] = None,
+    ) -> ContextExpandOutput:
+        """Retrieve an archived context block by ID, optionally expanding its preserved source tree recursively.
 
-        Default output includes content and source IDs. Set recursive to true
-        to follow the source tree (100 blocks total). Scope filters must match.
-        Use context_read for a file selected by context_plan.
+        Use after context_search or context_compress to recover original text from summaries (pass recursive=true for
+        multi-tier trees, capped at 100 blocks to bound output); use context_read or context_window for repository files
+        from context_plan. Non-destructive local lookup; fails if block_id is unknown, scope mismatches, or tree exceeds 100 blocks.
         """
         return _archive().expand(block_id, recursive, _task(task_id), session_id)
 
     @register_tool
     def context_status(
-        task_id: str | None = None,
-        session_id: str | None = None,
-    ) -> dict:
-        """Count archived blocks by tier and total characters without returning their text.
+        task_id: Annotated[
+            str | None,
+            Field(description="Optional task scope filter (omitting filters reports the whole project; combines with session_id via AND)."),
+        ] = None,
+        session_id: Annotated[
+            str | None,
+            Field(description="Optional session scope filter combined with task_id via logical AND."),
+        ] = None,
+    ) -> ContextStatusOutput:
+        """Report archived context block counts by tier (0 to 3) and total characters without returning block text.
 
-        Omit filters to inspect this project or narrow by task_id and session_id.
-        Counts include summaries and originals. Use context_search to find text.
+        Use to inspect archive volume before pruning with context_compress or querying with context_search; use
+        handoff_status for project tasks and handoff topics. Non-destructive local aggregation (initializes archive DB
+        if absent); token_quality is always 'unknown' because characters are never estimated as tokens.
         """
         return _archive().status(_task(task_id), session_id)
 
     @register_tool
-    def shared_catalog(scope: str = "public") -> dict:
-        """Browse the catalog of prepared memory snapshots without importing them.
+    def shared_catalog(
+        scope: Annotated[
+            str,
+            Field(description="Snapshot pool directory to browse: 'public' (default), 'parent', or 'local'."),
+        ] = "public",
+    ) -> SharedCatalogOutput:
+        """List the directory tree of sanitized cross-project memory snapshots in a shared pool without importing them.
 
-        Choose public (default), parent or local to select a pool. Returns a tree
-        with empty children when absent. Use memory_search for project decisions.
+        Use to discover reusable cross-project snapshots before importing via CLI; use memory_search for this project's
+        own decisions or context_search for archived context blocks. Non-destructive local directory listing returning
+        tree={'children': []} when the pool is absent; fails on unsupported scope values.
         """
         pools = pool_directories(exchange.project, home=home)
         if scope not in pools:
@@ -599,8 +924,20 @@ def build_server(
                                instance=instance)
 
         @register_tool
-        def private_note(title: str, body: str, kind: str = "fact") -> dict:
-            """Append a private working note to this project's bound client partition."""
+        def private_note(
+            title: Annotated[str, Field(description="Short searchable title for this client-private working note.")],
+            body: Annotated[str, Field(description="Private note body stored only in this bound client's isolated partition.")],
+            kind: Annotated[
+                str,
+                Field(description="Memory category: 'fact' (default), 'decision', 'agreement', 'lesson', 'risk', or 'preference'."),
+            ] = "fact",
+        ) -> PrivateNoteOutput:
+            """Append a private working note to this bound client's isolated local partition.
+
+            Use for scratch reminders or client-only context that must never appear in shared project memory, handoffs,
+            or peer listeners; use memory_propose for shared project decisions or context_capture for context archiving.
+            Non-destructive append-only write; exposed only when the server is bound via --agent.
+            """
             return private.append_event(
                 client,
                 "propose",
@@ -609,8 +946,16 @@ def build_server(
             )
 
         @register_tool
-        def private_recall(query: str = "", limit: int = 20) -> dict:
-            """Search this project's bound client private notes."""
+        def private_recall(
+            query: Annotated[str, Field(description="Optional FTS5 search query; leave empty to list recent private notes.")] = "",
+            limit: Annotated[int, Field(description="Maximum private notes to return (default 20).")] = 20,
+        ) -> MemorySearchOutput:
+            """Search or list this bound client's private working notes saved via private_note.
+
+            Use instead of memory_search (shared project memory) or context_search (archived context blocks) when
+            recalling client-local scratch notes. Non-destructive local query returning matching entries and counts;
+            exposed only when the server is bound via --agent.
+            """
             return private.query(q=query, stage=None, limit=limit)
 
     return server
