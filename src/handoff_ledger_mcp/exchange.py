@@ -170,7 +170,7 @@ class Exchange:
                 continue
             if stat.S_ISLNK(info.st_mode):
                 raise ConnectorError("linked storage refused")
-            if stat.S_ISREG(info.st_mode) and info.st_nlink != 1:
+            if stat.S_ISREG(info.st_mode) and info.st_nlink > 1:
                 raise ConnectorError("hardlinked storage refused")
 
     @contextmanager
