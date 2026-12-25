@@ -1,6 +1,6 @@
 # Changelog · 版本记录
 
-## Unreleased · 开发中
+## Handoff Ledger MCP 0.5.0
 
 - 新增有证据结论复用协议层与离线示例（`#14`）：`context_share` 支持 `supporting_read_ids` 多文件依赖及方向话题；`context_plan` / `task_resume` 显式区分 `evidence` 与 `evidence_recheck`（含 `recheck_reason`、`applicable_revision`、`verification_status="agent_claim"`），文件哈希仅证明新鲜度，不授予审批或验收。
 - Add evidence-backed finding reuse protocol and offline example (`#14`): `context_share` supports multi-source `supporting_read_ids` and directed topics; `context_plan` / `task_resume` explicitly flag stale claims in `evidence_recheck` (`recheck_reason`, `applicable_revision`, `verification_status="agent_claim"`), keeping source freshness distinct from peer review, independent verification and approval.
@@ -37,6 +37,17 @@
 
 - 完整交接摘要、按任务追读、记忆来源校验、并发追加和保留历史的恢复。已有客户端仍按版本检查替换写入。
 - Full handoff summaries, independent task catch-up, scoped citations, additive updates and forward-only recovery. Replacement writes still require the current revision.
+
+### Upgrade · 升级
+
+Back up the ledger and pause active writers or background services before upgrading. Existing `0.4.0` databases remain compatible; new tables (`task_finding_meta`, token usage, verifier receipts, offline exchange) initialize automatically on demand.
+
+升级前请先备份账本，并暂停正在写入的客户端或后台服务。兼容 `0.4.0` 原有数据库，新表按需自动初始化。
+
+```sh
+python -m pip install --upgrade handoff-ledger-mcp==0.5.0
+hl doctor
+```
 
 ## Handoff Ledger MCP 0.4.0
 

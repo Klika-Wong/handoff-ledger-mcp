@@ -40,7 +40,7 @@ A hand-written `HANDOFF.md` covers the first two but not the third. Once you or 
 
 It runs as a local MCP server. Data stays in your repository. No cloud service, Docker or vector database is required.
 
-For explicitly selected notes across separate devices, the source version provides
+For explicitly selected notes across separate devices, Handoff Ledger provides
 [opt-in offline exchange](docs/offline-exchange.md): operator CLI, conflict inbox,
 no model calls.
 
@@ -129,10 +129,10 @@ Expect `demo.py` under `changed`.
 | **Operator direction** | Set a goal, files and acceptance once. Agents debug and retry within scope and ask before going beyond it | `hl direct` · `hl decide` |
 | **Project memory** | Decisions are shared after you approve them; each client keeps its own notes; context tiers 0–3 link back to the source | `project_brief` · `memory_search` · `private_note` |
 | **Parallel instances** | Developer and reviewer in one harness keep separate notes and reading progress | `serve --instance` · `--isolated-instance` |
-| **Token & evidence efficiency** (source preview) | Unchanged-excerpt receipts (`held_excerpt_sha256`), multi-source shared findings with explicit stale `evidence_recheck`, on-demand omitted-context paging, and shared task token budgets (`hl usage`) | `context_window` · `context_share` · `hl usage` |
-| **Peer projects & background ops** (source preview) | Configurable 2–6 peer rosters, read-only JSON artifact verification, opt-in background service (`hl service`), and cross-device offline bundles | `hl team` · `hl team-verifier` · `hl service` · `hl offline` |
+| **Token & evidence efficiency** | Unchanged-excerpt receipts (`held_excerpt_sha256`), multi-source shared findings with explicit stale `evidence_recheck`, on-demand omitted-context paging, and shared task token budgets (`hl usage`) | `context_window` · `context_share` · `hl usage` |
+| **Peer projects & background ops** | Configurable 2–6 peer rosters, read-only JSON artifact verification, opt-in background service (`hl service`), and cross-device offline bundles | `hl team` · `hl team-verifier` · `hl service` · `hl offline` |
 
-PyPI 0.4.0 exposes 23 MCP tools; source `main` exposes 25 MCP tools, defined in [server.py](https://github.com/Klika-Wong/handoff-ledger-mcp/blob/main/src/handoff_ledger_mcp/server.py).
+0.5.0 exposes 25 MCP tools, defined in [server.py](https://github.com/Klika-Wong/handoff-ledger-mcp/blob/main/src/handoff_ledger_mcp/server.py).
 
 ## How a stale note gets caught
 
@@ -183,9 +183,9 @@ These results come from Windows tests with 0.1.1. Later releases reran the test 
 - The server never stages, commits or restores files, and the MCP interface offers no approval tool.
 - File scope checks are advisory, not a sandbox. To reserve approval for a human, also restrict the agent's shell access in its host.
 
-## Peer projects (source preview)
+## Peer projects (new in 0.5.0)
 
-> **Note:** These features ship in the repository source only and are not in PyPI 0.4.0. Install from source in a fresh virtual environment and try them in a trusted empty directory.
+> **Note:** No model process or background service is ever started by default. Automatic mode, `hl service`, independent artifact verification, and offline exchange are all strictly opt-in. Try them first in a trusted empty directory.
 
 ```sh
 hl --project . team --manual --goal "Design stock allocation queries and test cases for shortages and split orders" --calls 10
