@@ -69,7 +69,12 @@ class TestSystemPaths(unittest.TestCase):
 
             def zero_nlink_journal(path, *args, **kwargs):
                 if str(path).endswith("-journal"):
-                    return SimpleNamespace(st_mode=stat_mod.S_IFREG | 0o600, st_nlink=0)
+                    return SimpleNamespace(
+                        st_mode=stat_mod.S_IFREG | 0o600,
+                        st_nlink=0,
+                        st_reparse_tag=0,
+                        st_file_attributes=0,
+                    )
                 return real_lstat(path, *args, **kwargs)
 
             with patch("handoff_ledger_mcp.exchange.os.lstat", side_effect=vanishing_journal), \
