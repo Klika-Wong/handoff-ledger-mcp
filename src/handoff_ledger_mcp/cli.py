@@ -306,6 +306,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub = parser.add_subparsers(dest="command", required=True)
 
+    from .offline_exchange import add_parser
+    add_parser(sub)
+
     sub.add_parser("doctor", help="Check local prerequisites and test two MCP processes in a disposable Git project")
     sub.add_parser("discover", help="List installed host models and active project listeners")
     group = sub.add_parser("team", help="Start a bounded project from a goal and a budget")
@@ -347,10 +350,14 @@ def build_parser() -> argparse.ArgumentParser:
         if name != "authorize":
             subcommand.add_argument("--approval", required=True)
         if name == "control":
-            subcommand.add_argument("--action", choices=("status", "pause", "resume", "revoke"),
+            subcommand.add_argument("--action", choices=("status", "pause", "resume", "revoke", "add-tokens"),
                                     default="status")
+            subcommand.add_argument("--tokens", type=int, help="Additional token allowance for --action add-tokens")
         if name in ("supervise", "guard"):
             subcommand.add_argument("--idle", type=int, help="Optional idle timeout in seconds")
+    p_usage = sub.add_parser("usage", help="Inspect per-peer and task-level token usage and budget status")
+    p_usage.add_argument("--topic", help="Optional topic filter")
+    p_usage.add_argument("--approval", help="Optional schedule approval ID")
     p_listen.add_argument("--context", choices=("head", "task", "shared"), default="head")
     p_listen.add_argument("--topic", required=True)
     p_listen.add_argument("--host", choices=("codex", "antigravity"), required=True)
@@ -565,6 +572,10 @@ def main(argv: list[str] | None = None) -> int:
             exchange_dir=args.exchange_dir,
             memory_dir=args.memory_dir,
         )
+        if args.command == "offline":
+            from .offline_exchange import run
+            run(exchange, args, sys.stdin, sys.stdout)
+            return 0
         if args.command == "serve":
             if args.isolated_instance:
                 with TemporaryDirectory(prefix="ledger-worker-") as private_home:
@@ -644,7 +655,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(json.dumps(item, ensure_ascii=False), flush=True)
 
             if args.command == "control":
-                emit(schedules.control(exchange, args.approval, args.action))
+                emit(schedules.control(exchange, args.approval, args.action, add_tokens=args.tokens))
                 return 0
             transient = args.command == "listen"
             if transient:
@@ -672,6 +683,14 @@ def main(argv: list[str] | None = None) -> int:
             finally:
                 if transient:
                     schedules.control(exchange, ident, "revoke")
+        if args.command == "usage":
+            from . import token_budget
+
+            print(json.dumps(
+                token_budget.report(exchange, topic=args.topic, approval=args.approval),
+                ensure_ascii=False, indent=2,
+            ))
+            return 0
         if args.command == "discover":
             from . import hosts, peers
 

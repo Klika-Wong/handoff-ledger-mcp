@@ -18,6 +18,7 @@ import re
 import secrets
 import shutil
 import sqlite3
+import stat
 import subprocess
 import uuid
 
@@ -244,9 +245,15 @@ def _writer_lock(store):
         _unlinked(path)
         try:
             if path.exists():
+                info = os.lstat(path)
+                if stat.S_ISLNK(info.st_mode):
+                    raise MemoryFlowError(f"symlinks/junctions are not allowed: {path}")
                 links = path.stat().st_nlink
-                # Zero links are valid only for pending-delete SQLite sidecars.
-                if links != 1 and not (suffix and links == 0):
+                if (links != 1 and not (suffix and links == 0)) or (
+                    stat.S_ISREG(info.st_mode)
+                    and info.st_nlink != 1
+                    and not (suffix and info.st_nlink == 0)
+                ):
                     raise MemoryFlowError("linked memory lock")
         except FileNotFoundError:
             # Commits remove sidecars; the core writer lock must not disappear.

@@ -40,6 +40,10 @@ A hand-written `HANDOFF.md` covers the first two but not the third. Once you or 
 
 It runs as a local MCP server. Data stays in your repository. No cloud service, Docker or vector database is required.
 
+For explicitly selected notes across separate devices, the source version provides
+[opt-in offline exchange](docs/offline-exchange.md): operator CLI, conflict inbox,
+no model calls.
+
 ```text
 Claude Code (MCP) ──┐
                     ├──▶ Handoff Ledger (.handoff-ledger/ · SQLite FTS5 + SHA-256)

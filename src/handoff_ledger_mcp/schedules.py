@@ -8,7 +8,7 @@ import json
 import time
 import uuid
 
-from . import directions, hosts
+from . import directions, hosts, token_budget
 from .integrity import task_scope
 
 
@@ -28,16 +28,28 @@ def initialize(db):
         if column.split()[0] not in columns:
             db.execute("ALTER TABLE peer_deliveries ADD COLUMN " + column)
     db.execute("CREATE INDEX IF NOT EXISTS schedule_jobs ON peer_deliveries(plan,status)")
+    token_budget.initialize(db)
 
 
 def fingerprint(ex, plan):
     from .exchange import validated
-    if not isinstance(plan, dict) or set(plan) != {"calls", "chars", "ttl", "parallel", "routes"}:
+    required = {"calls", "chars", "ttl", "parallel", "routes"}
+    optional = {"tokens", "token_output_reserve"}
+    if not isinstance(plan, dict) or not required <= set(plan) or set(plan) - (required | optional):
         raise ValueError("expected calls, chars, ttl, parallel and routes")
     for name, low, high in (("calls", 1, 100), ("chars", 1, 12000000),
                             ("ttl", 5, 604800), ("parallel", 1, 8)):
         if type(plan[name]) is not int or not low <= plan[name] <= high:
             raise ValueError(f"{name} must be {low}..{high}")
+    if "tokens" in plan:
+        if type(plan["tokens"]) is not int or not 1 <= plan["tokens"] <= token_budget.MAX_TOKEN_LIMIT:
+            raise ValueError(f"tokens must be 1..{token_budget.MAX_TOKEN_LIMIT}")
+    if "token_output_reserve" in plan:
+        if "tokens" not in plan:
+            raise ValueError("token_output_reserve requires tokens")
+        if (type(plan["token_output_reserve"]) is not int
+                or not 0 <= plan["token_output_reserve"] <= token_budget.MAX_OUTPUT_RESERVE):
+            raise ValueError(f"token_output_reserve must be 0..{token_budget.MAX_OUTPUT_RESERVE}")
     routes = plan["routes"]
     if not isinstance(routes, list) or not 1 <= len(routes) <= 32:
         raise ValueError("provide 1..32 routes")
@@ -81,9 +93,12 @@ def authorize(ex, plan, *, transient=False):
                 raise ValueError("route already approved or listening")
             db.execute("INSERT INTO routes(plan,topic,agent,follow_up,quota) VALUES(?,?,?,?,?)",
                        (ident, topic, host, r["follow_up"], r["limit"]))
-        db.execute("""INSERT INTO schedules(id,fingerprint,state,expires,calls,chars,transient)
-                   VALUES(?,?,?,?,?,?,?)""", (ident, digest, "active",
-                   now + (15 if transient else plan["ttl"]), plan["calls"], plan["chars"], transient))
+        db.execute("""INSERT INTO schedules(
+                       id,fingerprint,state,expires,calls,chars,transient,token_limit,token_output_reserve)
+                   VALUES(?,?,?,?,?,?,?,?,?)""", (
+                   ident, digest, "active", now + (15 if transient else plan["ttl"]),
+                   plan["calls"], plan["chars"], transient, plan.get("tokens"),
+                   plan.get("token_output_reserve", token_budget.DEFAULT_OUTPUT_RESERVE)))
     return ident
 
 
@@ -97,27 +112,58 @@ def details(db, ident):
     return data
 
 
-def control(ex, ident, action="status"):
+def control(ex, ident, action="status", *, add_tokens=None):
     with ex.connect() as db:
         if action != "status":
             db.execute("BEGIN IMMEDIATE")
-            state = details(db, ident)["state"]
-            changes = {"pause": ("active", "paused"), "resume": ("paused", "active"),
-                       "revoke": (state, "revoked")}
-            if action not in changes or changes[action][0] != state:
-                raise ValueError("invalid approval transition")
-            db.execute("UPDATE schedules SET state=? WHERE id=?", (changes[action][1], ident))
-            if action == "revoke":
-                db.execute("""UPDATE peer_deliveries SET status=CASE WHEN status='running'
-                    THEN 'uncertain' ELSE 'cancelled' END, draft=NULL WHERE plan=?
-                    AND status IN ('queued','running','staged')""", (ident,))
+            info = details(db, ident)
+            state = info["state"]
+            if action == "add-tokens":
+                if state not in ("active", "paused"):
+                    raise ValueError("invalid approval transition")
+                if info["token_limit"] is None:
+                    raise ValueError("approval has no token budget")
+                if type(add_tokens) is not int or not 1 <= add_tokens <= token_budget.MAX_TOKEN_LIMIT:
+                    raise ValueError(f"add_tokens must be 1..{token_budget.MAX_TOKEN_LIMIT}")
+                if info["token_limit"] + add_tokens > token_budget.MAX_TOKEN_LIMIT:
+                    raise ValueError(f"token_limit cannot exceed {token_budget.MAX_TOKEN_LIMIT}")
+                db.execute("UPDATE schedules SET token_limit=token_limit+? WHERE id=?", (add_tokens, ident))
+            else:
+                if add_tokens is not None:
+                    raise ValueError("add_tokens is only valid with add-tokens")
+                changes = {"pause": ("active", "paused"), "resume": ("paused", "active"),
+                           "revoke": (state, "revoked")}
+                if action not in changes or changes[action][0] != state:
+                    raise ValueError("invalid approval transition")
+                if action == "pause":
+                    db.execute("UPDATE schedules SET state='paused', pause_reason=? WHERE id=?",
+                               ("paused by operator", ident))
+                elif action == "resume":
+                    db.execute("UPDATE schedules SET state='active', pause_reason=NULL WHERE id=?", (ident,))
+                else:
+                    db.execute("UPDATE schedules SET state='revoked' WHERE id=?", (ident,))
+                    db.execute("""UPDATE peer_deliveries SET status=CASE WHEN status='running'
+                        THEN 'uncertain' ELSE 'cancelled' END, draft=NULL WHERE plan=?
+                        AND status IN ('queued','running','staged')""", (ident,))
+                    token_budget.mark_uncertain_for_plan(db, ident)
+        elif add_tokens is not None:
+            raise ValueError("add_tokens is only valid with add-tokens")
         result = details(db, ident)
         result.pop("fingerprint")
+        limit = result.get("token_limit")
+        result["token_remaining"] = (
+            None if limit is None else limit - result["token_spent"] - result["token_reserved"]
+        )
         result["routes"] = [dict(r) for r in db.execute(
             "SELECT topic,agent,quota,used FROM routes WHERE plan=?", (ident,))]
         result["jobs"] = dict(db.execute(
             "SELECT status,count(*) FROM peer_deliveries WHERE plan=? GROUP BY status", (ident,)))
         return result
+
+
+def increase_tokens(ex, ident, add_tokens):
+    """Operator-only allowance top-up for an active or paused approval."""
+    return control(ex, ident, "add-tokens", add_tokens=add_tokens)
 
 
 def enqueue(db, topic, author, revision, depth):
@@ -139,17 +185,62 @@ def charge(db, ident, size):
                       (size, ident, time.time(), size)).rowcount == 1
 
 
-def reserve(db, ident, topic, host, size):
-    """Serialize the shared cap and route cap before handing off to any provider."""
+def reserve_dispatch(db, ident, topic, host, size, *, revision=None, model="", est_input_tokens=None):
+    """Serialize call, char, route and opt-in token caps before handing off to any provider."""
+    info = details(db, ident)
+    if info["state"] != "active":
+        return "budget"
     if not db.execute("SELECT 1 FROM routes WHERE plan=? AND topic=? AND agent=? AND used<quota",
                       (ident, topic, host)).fetchone():
-        return False
+        return "budget"
+    if info["used"] >= info["calls"] or info["spent"] + size > info["chars"]:
+        return "budget"
+    est_in = est_input_tokens if est_input_tokens is not None else max(1, (size + 3) // 4)
+    output_reserve = (
+        info["token_output_reserve"]
+        if info.get("token_output_reserve") is not None
+        else token_budget.DEFAULT_OUTPUT_RESERVE
+    )
+    reservation = token_budget.reservation_tokens(est_in, output_reserve)
+    if info["token_limit"] is not None:
+        remaining = info["token_limit"] - info["token_spent"] - info["token_reserved"]
+        if reservation > remaining:
+            reason = (
+                f"token allowance exceeded before dispatch ({topic}/{host}): "
+                f"estimated reservation {reservation} tokens (input={est_in}, output_reserve={output_reserve}) "
+                f"> remaining {remaining} of {info['token_limit']} "
+                f"(spent={info['token_spent']}, reserved={info['token_reserved']}, "
+                f"estimator={token_budget.ESTIMATOR})"
+            )
+            db.execute(
+                "UPDATE schedules SET state='paused', pause_reason=? WHERE id=? AND state='active'",
+                (reason, ident),
+            )
+            return "paused"
     if not charge(db, ident, size):
-        return False
+        return "budget"
     if not db.execute("""UPDATE routes SET used=used+1 WHERE plan=? AND topic=?
             AND agent=? AND used<quota""", (ident, topic, host)).rowcount:
         raise ValueError("route exhausted")
-    return True
+    if revision is not None or info["token_limit"] is not None:
+        db.execute("UPDATE schedules SET token_reserved=token_reserved+? WHERE id=?", (reservation, ident))
+    if revision is not None:
+        token_budget.record_reservation(
+            db,
+            plan=ident,
+            topic=topic,
+            agent=host,
+            revision=revision,
+            model=model,
+            reserved_tokens=reservation,
+            est_input_tokens=est_in,
+        )
+    return "reserved"
+
+
+def reserve(db, ident, topic, host, size):
+    """Serialize the shared cap and route cap before handing off to any provider."""
+    return reserve_dispatch(db, ident, topic, host, size) == "reserved"
 
 
 def supervise(ex, plan, ident, *, factory=hosts.responder, emit=None, idle=None, lease=15):
@@ -174,6 +265,7 @@ def supervise(ex, plan, ident, *, factory=hosts.responder, emit=None, idle=None,
         if emit:
             emit(dict(listening=[w.topic for w in workers], approval=ident))
         last = heartbeat = time.monotonic()
+        notified_pause = None
         while True:
             now = time.monotonic()
             if now - heartbeat >= lease / 3:
@@ -198,6 +290,12 @@ def supervise(ex, plan, ident, *, factory=hosts.responder, emit=None, idle=None,
                     if emit and item:
                         emit(item)
             state = control(ex, ident)
+            if state["state"] == "paused" and state["pause_reason"] and state["pause_reason"] != notified_pause:
+                notified_pause = state["pause_reason"]
+                if emit:
+                    emit(dict(event="paused", approval=ident, reason=state["pause_reason"]))
+            elif state["state"] == "active":
+                notified_pause = None
             if state["state"] not in ("active", "paused"):
                 break
             if not running and idle and now - last >= idle:
