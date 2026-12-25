@@ -40,6 +40,9 @@
 
 它是一个本地 MCP 服务，数据只存在你的仓库里，不需要云服务、Docker 或向量数据库。
 
+跨独立设备分享所选交接，可使用源码版的[显式离线交换](docs/offline-exchange.md)：
+操作者 CLI 配对与导入，冲突进入 inbox，零模型调用。
+
 ```text
 Claude Code (MCP) ──┐
                     ├──▶ Handoff Ledger (.handoff-ledger/ · SQLite FTS5 + SHA-256)

@@ -6,7 +6,7 @@ import json
 import time
 import uuid
 
-from . import hosts, schedules, team_protocol as protocol
+from . import artifact_verifier, hosts, schedules, team_protocol as protocol
 from .peer_context import digest, encoded
 
 TURN_TIMEOUT = 600  # Conservative wall-clock reservation age limit, not process-liveness detection.
@@ -18,6 +18,7 @@ def initialize(db):
     db.execute("""CREATE TABLE IF NOT EXISTS team_turns(
         run TEXT, revision INTEGER, actor TEXT, phase TEXT, status TEXT, answer TEXT,
         started REAL, ended REAL, chars INTEGER, PRIMARY KEY(run,revision,actor))""")
+    artifact_verifier.initialize(db)
 
 
 def roster_config(roster):
@@ -101,7 +102,8 @@ def read(ex, ident, actor=None, revision=None, *, host=None):
         log = [dict(r) for r in db.execute("""SELECT revision,actor,phase,status,started,ended,chars
             FROM team_turns WHERE run=? ORDER BY revision,actor""", (ident,))]
         result = dict(run=ident, board=board, manual=manual, budget=quota, turns=log,
-                      pending=available, acceptance="peer review only")
+                      pending=available, acceptance="peer review only",
+                      independent_verification=artifact_verifier.summary(db, ident, board))
         if "roster" in board:
             result["turn_timeout_seconds"] = TURN_TIMEOUT
             result["blocked"] = [a for a, row in turns.items() if row["status"] in ("running", "uncertain")]

@@ -6,7 +6,7 @@ from pathlib import Path
 
 from pydantic import StrictInt
 
-from . import catchup, integrity, peers, team
+from . import artifact_verifier, catchup, integrity, peers, team
 from .agent_memory import binding, client_store, pool_directories
 from .brief import read_brief
 from .context_archive import ContextArchive
@@ -114,7 +114,8 @@ def build_server(
                 raise tool_error_cls(str(exc)) from None
 
         # Only pure lookups. Resume and context reads can append audit records.
-        if fn.__name__ in {"handoff_status", "task_get", "context_plan", "team_read"}:
+        if fn.__name__ in {"handoff_status", "task_get", "context_plan", "team_read",
+                           "team_verification_receipts"}:
             from mcp.types import ToolAnnotations
 
             hints = ToolAnnotations(readOnlyHint=True, destructiveHint=False)
@@ -165,9 +166,18 @@ def build_server(
 
     @register_tool
     def team_read(run_id: str, revision: StrictInt | None = None) -> dict:
-        """Read a project team board and evidence. Use revision for a published round's original answers."""
+        """Read team evidence and independent verification. Neither grants operator acceptance.
+        Use revision for a published round's original answers; verification is for current artifacts.
+        """
         return team.read(exchange, run_id, requested_peer, revision,
                          host=agent if team_peer is not None else None)
+
+    @register_tool
+    def team_verification_receipts(run_id: str, before: StrictInt | None = None) -> list[dict]:
+        """Read up to 50 independent verification receipts, newest first. Page with the last seq.
+        Stale/revoked receipts cannot verify current artifacts. Never starts or authorizes a runner.
+        """
+        return artifact_verifier.history(exchange, run_id, before=before)
 
     if agent in ("codex", "antigravity") and not instance:
         @register_tool
@@ -344,11 +354,18 @@ def build_server(
     def context_window(
         task_id: str, source: str, source_sha256: str, brief_sha256: str,
         query: str = "", cursor: int = 0, size: int = 600,
+        held_excerpt_sha256: str | None = None,
     ) -> dict:
-        """Read 1..1200 characters of a planned formal source. Use next or next_match as cursor, lines are one-based."""
+        """Read 1..1200 characters of a planned formal source. Use next or next_match as cursor, lines are one-based.
+
+        Only pass held_excerpt_sha256 from a prior read if you still hold that exact text.
+        Receive a compact unchanged receipt when source, range, task and scope still match.
+        Omit it to always receive text. A nonempty held window's new read_id is shareable.
+        """
         return exchange.context_read(
             task_id, source, source_sha256, brief_sha256,
             window_options=dict(query=query, cursor=cursor, size=size), reader=client,
+            held_excerpt_sha256=held_excerpt_sha256,
         )
 
     if client:
@@ -368,13 +385,22 @@ def build_server(
         source: str,
         source_sha256: str,
         brief_sha256: str,
+        held_excerpt_sha256: str | None = None,
     ) -> dict:
         """Read a source returned by context_plan and log the access.
 
-        Pass its task ID, source path and both hashes unchanged. If the source
-        or brief changed, refresh the plan before reading again.
+        Pass its task ID, source path and both hashes unchanged. Optionally pass
+        held_excerpt_sha256 from a prior read only if you still hold that exact text,
+        to skip resending it when unchanged. Omit it to always receive the full source.
+        If the source or brief changed, refresh the plan before reading again.
         """
-        return exchange.context_read(task_id, source, source_sha256, brief_sha256)
+        return exchange.context_read(
+            task_id,
+            source,
+            source_sha256,
+            brief_sha256,
+            held_excerpt_sha256=held_excerpt_sha256,
+        )
 
     @register_tool
     def memory_search(query: str = "", stage: str = "active", limit: int = 20,
