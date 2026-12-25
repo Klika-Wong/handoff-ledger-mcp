@@ -50,3 +50,21 @@ hl control --approval <ID> --action revoke
 - `calls` 限制计划内总尝试数，`limit` 限制单路由，`parallel` 限制并行数。`chars` 统计发送的任务 JSON 字符，不含固定提示词和输出，不能代替提供方的费用或 Token 限额。调用前原子扣减，结果未知时不返还。暂停期间继续排队。撤回阻止后续派发和写回，已发出的请求可能计费。
 - `ttl` 从授权时开始计秒，最长 7 天。授权后产生的新事件可离线排队，同一话题只处理最新版本。`guard` 在前台守护工作进程，异常退出最多重启三次。`supervise` 适用于已有外部进程管理器的环境。停止整个守护进程不会撤权，重新运行原命令可继续。没有安装系统服务或开机启动项。
 - `staged` 表示模型答复已暂存，恢复只提交已有答复。版本冲突、记忆改变和撤权都会阻止旧答复写回。`uncertain` 表示缺少可提交的回执，需要核查宿主，不自动补发。`hl listen` 是临时授权，硬退出后租约过期即失效。需要跨重启恢复时用持久计划。
+
+### 可选后台常驻与自动恢复（`hl service`）
+
+安装依赖包、启动 MCP 服务（`hl serve`）或运行普通 CLI 命令**绝不会**自动注册系统服务或写入开机启动项。只有在操作者为已授权的持久计划显式选择后台常驻时，才通过 `hl service` 管理用户级后台服务目录（默认 `~/.handoff-ledger/services/<name>`，可用 `--home` 隔离）并生成可移植的平台服务定义（Linux `systemd --user`、macOS `launchd` LaunchAgent、Windows Task Scheduler XML）：
+
+```sh
+hl service install --name nightly --plan ../peers.json --approval <ID>
+hl service start --name nightly
+hl service status --name nightly
+hl service stop --name nightly
+hl service restart --name nightly
+hl service disable --name nightly
+hl service remove --name nightly          # 追加 --revoke 可同步撤回授权
+```
+
+- **自启动严格显式开启。** 默认不加 `--autostart` 时，只把平台单元文件保存在 `~/.handoff-ledger/services/<name>/units/` 下，不改动任何系统启动目录；显式传入 `--autostart` 也只写入用户级目录（或 `--unit-dir`），并打印对应的 `systemctl --user` / `launchctl` / `schtasks` 启用与移除命令。
+- **停用与卸载。** `hl service disable --name <name>` 删除用户级自启动单元文件并保留服务记录；`hl service remove --name <name>` 会先优雅停止后台进程，再清理自启动单元与服务目录（若已手动注册到系统管理器，先按提示执行对应的 disable/bootout/Delete 命令）。
+- **跨进程与重启安全边界。** 每次启动/重启都会重新校验绑定项目、计划文件 SHA-256、剩余调用/字符预算、过期时间与撤权状态；内核文件锁 + SQLite 租约围栏确保单 worker 独占；崩机或重启后仅提交已 `staged` 的答复（零重复模型调用）；存在 `uncertain` 交付时拒绝盲目重放；撤权后拒绝启动（零模型调用）。

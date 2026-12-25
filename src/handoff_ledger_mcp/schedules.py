@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 import hashlib
 import json
+from pathlib import Path
 import time
 import uuid
 
@@ -152,7 +153,7 @@ def reserve(db, ident, topic, host, size):
     return True
 
 
-def supervise(ex, plan, ident, *, factory=hosts.responder, emit=None, idle=None, lease=15):
+def supervise(ex, plan, ident, *, factory=hosts.responder, emit=None, idle=None, lease=15, stop=None):
     """Run under a service manager or in a terminal. Restart with the same plan and approval."""
     from .peers import Listener
     with ex.connect() as db:
@@ -197,12 +198,15 @@ def supervise(ex, plan, ident, *, factory=hosts.responder, emit=None, idle=None,
                 else:
                     if emit and item:
                         emit(item)
+            stopping = bool(stop and stop())
             state = control(ex, ident)
             if state["state"] not in ("active", "paused"):
                 break
+            if stopping and not running:
+                break
             if not running and idle and now - last >= idle:
                 break
-            if state["state"] == "active":
+            if state["state"] == "active" and not stopping:
                 with ex.connect() as db:
                     pending = list(db.execute("""SELECT topic,agent FROM peer_deliveries
                         WHERE plan=? AND status IN ('queued','staged')
@@ -234,29 +238,40 @@ def supervise(ex, plan, ident, *, factory=hosts.responder, emit=None, idle=None,
     return result
 
 
-def _child(ex, plan, ident, idle):
+def _child(ex, plan, ident, idle, lease=15, stop_file=None):
     def emit(event):
         print(json.dumps(event, ensure_ascii=False), flush=True)
-    result = supervise(ex, plan, ident, idle=idle, emit=emit)
+    stop = (lambda: Path(stop_file).exists()) if stop_file else None
+    result = supervise(ex, plan, ident, idle=idle, lease=lease, emit=emit, stop=stop)
     raise SystemExit(2 if result["errors"] else 0)
 
 
-def guard(ex, plan, ident, *, idle=None, restarts=3, child=_child):
+def guard(ex, plan, ident, *, idle=None, restarts=3, child=_child, lease=15, wait_lease=False,
+          stop_file=None):
     """Isolate worker crashes. Keep the original approval and wait for the lease fence."""
     import multiprocessing
     if type(restarts) is not int or not 0 <= restarts <= 10:
         raise ValueError("restarts must be 0..10")
+    if type(lease) is not int or not 5 <= lease <= 3600:
+        raise ValueError("lease must be 5..3600")
     with ex.connect() as db:
         if details(db, ident)["fingerprint"] != fingerprint(ex, plan):
             raise ValueError("plan changed")
+    stop_path = Path(stop_file) if stop_file else None
     ctx = multiprocessing.get_context("spawn")
     errors = []
+    attempt = 0
     for attempt in range(restarts + 1):
+        if stop_path and stop_path.exists():
+            break
         if control(ex, ident)["state"] not in ("active", "paused"):
             break
-        if attempt:
+        if attempt or wait_lease:
             # The old process may have died with an active lease. Do not steal it.
+            deadline = time.monotonic() + lease + 2
             while True:
+                if stop_path and stop_path.exists():
+                    return dict(control(ex, ident), restarts=attempt, errors=errors)
                 with ex.connect() as db:
                     until = db.execute("SELECT max(expires) FROM peer_listeners WHERE plan=?",
                                        (ident,)).fetchone()[0]
@@ -264,16 +279,37 @@ def guard(ex, plan, ident, *, idle=None, restarts=3, child=_child):
                     break
                 if control(ex, ident)["state"] not in ("active", "paused"):
                     return dict(control(ex, ident), restarts=attempt, errors=errors)
-                time.sleep(0.5)
-        process = ctx.Process(target=child, args=(ex, plan, ident, idle))
+                if time.monotonic() > deadline:
+                    raise ValueError("listener already active for this approval")
+                time.sleep(0.25)
+        child_args = (
+            (ex, plan, ident, idle, lease, str(stop_path) if stop_path else None)
+            if child is _child
+            else (ex, plan, ident, idle)
+        )
+        process = ctx.Process(target=child, args=child_args)
         process.start()
         try:
-            process.join()
+            if stop_path is None:
+                process.join()
+            else:
+                grace_until = None
+                while process.is_alive():
+                    process.join(0.25)
+                    if stop_path.exists():
+                        if grace_until is None:
+                            grace_until = time.monotonic() + 5.0
+                        elif time.monotonic() >= grace_until:
+                            process.terminate()
+                            process.join(2.0)
+                            break
         except BaseException:
             if process.is_alive():
                 process.terminate()
                 process.join()
             raise
+        if stop_path and stop_path.exists():
+            break
         if process.exitcode == 2:
             errors.append("worker error")
         if process.exitcode in (0, 2):

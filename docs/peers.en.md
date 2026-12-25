@@ -27,6 +27,24 @@ Review the [example plan](peers.zh-CN.md#多任务常驻调度) outside the trus
 - Events after approval queue offline. The newest revision wins. A foreground guard restarts a crashed worker up to three times. An external service manager can run `hl supervise` with the same arguments. Restarting the guard reuses the original quota and staged replies. No service or autostart entry is installed. Use revoke to unsubscribe. Transient `listen` grants expire with the lease after a crash.
 - `staged` means a validated reply is durable. Recovery only commits the saved answer. Changes to memory, checkpoint revision or permission fence stale replies. If a process dies before staging, inspect the provider receipt for `uncertain` attempts. No automatic resubmission.
 
+### Opt-in background operation (`hl service`)
+
+Package installation, MCP server startup (`hl serve`), and ordinary CLI commands never install services or touch login startup items. When an operator explicitly opts in for an approved durable schedule, `hl service` manages a local user-level service bundle (under `~/.handoff-ledger/services/<name>` or `--home`) and generates a portable unit definition (`systemd --user` on Linux, `launchd` LaunchAgent on macOS, or Task Scheduler XML on Windows):
+
+```sh
+hl service install --name nightly --plan ../peers.json --approval <ID>
+hl service start --name nightly
+hl service status --name nightly
+hl service stop --name nightly
+hl service restart --name nightly
+hl service disable --name nightly
+hl service remove --name nightly          # add --revoke to also revoke the approval
+```
+
+- **Opt-in autostart.** Omitting `--autostart` stages the unit file inside `~/.handoff-ledger/services/<name>/units/` without writing to any OS startup folder. Passing `--autostart` writes only to the user-level unit directory (`~/.config/systemd/user/`, `~/Library/LaunchAgents/`, or `--unit-dir`) and prints the explicit OS enable/disable/remove commands (`systemctl --user`, `launchctl`, or `schtasks`).
+- **Disable and remove.** Run `hl service disable --name <name>` to delete the user-level autostart unit file while keeping the service record, or `hl service remove --name <name>` to stop the background worker and remove both the autostart unit and service directory (after running the printed OS unregister command if you registered it with `systemctl`, `launchctl`, or `schtasks`).
+- **Safety across restarts and reboots.** Each start/restart re-verifies the bound project, plan SHA-256, remaining call/character budget, expiry, and revocation before launching. A kernel-backed lock file plus SQLite lease fence enforce single-worker ownership; staged replies recover without re-calling providers; `uncertain` deliveries block blind replay; revoked approvals refuse to start with zero model calls.
+
 ## Peer projects
 
 Use a trusted disposable project. `hl team --goal "Design a small inventory policy and worked examples" --calls 10 --chars 250000` explicitly sends the goal and this run's shared content to local Codex and Antigravity model clients. Defaults are gpt-6-astra Low and gemini-4-neon-high. Use `--codex-model` and `--antigravity-model` for exact overrides. Only the CLI starts providers. Calls and JSON input characters are capped for the entire project, excluding fixed protocol instructions and output. These limits are not a price estimate. Approvals expire after 24 hours.
