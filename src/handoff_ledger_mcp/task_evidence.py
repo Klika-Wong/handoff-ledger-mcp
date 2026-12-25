@@ -1,14 +1,78 @@
 """Version-bound task findings. Never store the document, search query or private agent context."""
 
 import hashlib
+import hmac
 import json
 import re
 
-from .context_routes import plan_context
+from .context_routes import ContextRouteError, plan_context
 from .pool_import import _sensitive_labels
 
 DEFAULT_WINDOW = 600
 MAX_WINDOW = 1200
+
+
+def check_excerpt_sha256(value):
+    if (
+        not isinstance(value, str)
+        or len(value) != 64
+        or any(ch not in "0123456789abcdef" for ch in value)
+    ):
+        raise ContextRouteError("excerpt digest must be 64 lowercase hex characters")
+    return value
+
+
+def excerpt_digest(
+    *,
+    task_id,
+    task_body,
+    source,
+    source_sha256,
+    brief_sha256,
+    mode,
+    start,
+    end,
+    query,
+    size,
+    text,
+):
+    """Bind an excerpt digest to task scope, source/brief versions, exact range, and content."""
+    payload = [
+        "handoff-ledger-excerpt-v1",
+        task_id,
+        _key(task_body),
+        source,
+        source_sha256,
+        brief_sha256,
+        mode,
+        start,
+        end,
+        query,
+        size,
+        text,
+    ]
+    return hashlib.sha256(
+        json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+
+
+def matches_excerpt(held_sha256, current_sha256):
+    return bool(held_sha256 and current_sha256 and hmac.compare_digest(held_sha256, current_sha256))
+
+
+def serialized_bytes(payload):
+    """Exact UTF-8 byte length of compact JSON output including its own returned_bytes field."""
+    measured = dict(payload, returned_bytes=0)
+    for _ in range(3):
+        size = len(
+            json.dumps(measured, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode(
+                "utf-8"
+            )
+        )
+        if measured["returned_bytes"] == size:
+            return size
+        measured["returned_bytes"] = size
+    return measured["returned_bytes"]
 
 
 def window(text, cursor=0, query="", size=DEFAULT_WINDOW):
