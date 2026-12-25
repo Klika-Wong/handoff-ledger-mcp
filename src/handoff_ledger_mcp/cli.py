@@ -306,6 +306,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub = parser.add_subparsers(dest="command", required=True)
 
+    from .offline_exchange import add_parser
+    add_parser(sub)
+
     sub.add_parser("doctor", help="Check local prerequisites and test two MCP processes in a disposable Git project")
     sub.add_parser("discover", help="List installed host models and active project listeners")
     group = sub.add_parser("team", help="Start a bounded project from a goal and a budget")
@@ -554,6 +557,10 @@ def main(argv: list[str] | None = None) -> int:
             exchange_dir=args.exchange_dir,
             memory_dir=args.memory_dir,
         )
+        if args.command == "offline":
+            from .offline_exchange import run
+            run(exchange, args, sys.stdin, sys.stdout)
+            return 0
         if args.command == "serve":
             if args.isolated_instance:
                 with TemporaryDirectory(prefix="ledger-worker-") as private_home:
