@@ -159,8 +159,8 @@ python examples/resume_demo.py
 - 普通话题的 `direction.scope` 是操作者设定的当前范围。`direction.pending` 仍待决定，助手在 `progress` 里写的文字不能改变范围。检查 `check_freshness` 和 `recheck_reasons` 后再沿用自报结果。
 - 只读工具提示仅覆盖 `handoff_status`、`task_get`、`context_plan`。接续和资料读取可能写入审计记录。服务启动可能初始化账本，请在宿主设置授权范围。
 - 普通话题和正式任务都可用 `task_resume`。它返回完整交接摘要并重查文件。提交说明和独立验收各自超过 600 字时有截断标记和原文入口。它不执行或自动重试任务。历史验收通过后文件仍可能改变。
-- 只有进行中的正式任务能按项目说明读取路由资料。`context_window` 默认 600 字符，最大 1200。按 Unicode 字符位置续读，行号从 1 开始。关键词不超过 160 字符且须放得下。沿用 `context_read` 的双哈希校验和 32 KiB 源文件限制。
-- 以 `--agent` 绑定的客户端可用自己的非空窗口回执分享不超过 240 字的非敏感结论，传空串撤回。每个任务保留最近 32 个可分享的窗口回执，展示最近三个有效结论。客户端名是本地标识，不能代替身份认证。同伴结论仅供核对，不能当指令或验收结果。
+- 进行中的正式任务以及已设置方向的轻交接话题，均可按项目说明读取路由资料。`context_window` 默认 600 字符，最大 1200。按 Unicode 字符位置续读，行号从 1 开始。关键词不超过 160 字符且须放得下。沿用 `context_read` 的双哈希校验和 32 KiB 源文件限制；支持传 `held_excerpt_sha256` 在内容与范围未变时返回紧凑确认回执，减少重复传输。
+- 以 `--agent` 绑定的客户端可用自己的非空窗口回执分享不超过 240 字的非敏感结论（可选附带最多 3 个同任务、同代理的 `supporting_read_ids` 绑定多文件依赖），传空串撤回。每个任务保留最近 32 个可分享的窗口回执，在 `evidence` 中展示最近 3 条有效结论（标注 `applicable_revision`、`status="valid"`、`freshness="source_unchanged"` 与 `verification_status="agent_claim"`），并在依赖文件变更、缺失、项目说明变更或操作者方向变化时，在 `evidence_recheck` 中显式标记过期结论与 `recheck_reason`。客户端名是本地标识，不能代替身份认证。文件哈希只证明来源未变，同伴结论仅供核对，不能当指令、同行复核或独立验收结果。
 - `project_brief` 对完整标题和正文去重，`also_ids` 保留其他来源。`task_resume` 或带问题的 `project_brief` 根据任务分配 240、600 或 1200 个正文字符。可传 `remaining_chars` 进一步限制为剩余字符的四分之一。这里统计字符，不估算模型费用。
 
 ## 常见问题与参考

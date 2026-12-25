@@ -356,7 +356,7 @@ def build_server(
         query: str = "", cursor: int = 0, size: int = 600,
         held_excerpt_sha256: str | None = None,
     ) -> dict:
-        """Read 1..1200 characters of a planned formal source. Use next or next_match as cursor, lines are one-based.
+        """Read 1..1200 characters of a planned formal or directed-topic source. Use next or next_match as cursor, lines are one-based.
 
         Only pass held_excerpt_sha256 from a prior read if you still hold that exact text.
         Receive a compact unchanged receipt when source, range, task and scope still match.
@@ -370,13 +370,29 @@ def build_server(
 
     if client:
         @register_tool
-        def context_share(task_id: str, read_id: str, finding: str) -> dict:
-            """Share a non-sensitive observation (<=240 chars) from your own context_window. Empty text retracts it."""
-            return exchange.context_share(task_id, read_id, finding, reader=client)
+        def context_share(
+            task_id: str,
+            read_id: str,
+            finding: str,
+            supporting_read_ids: list[str] | None = None,
+        ) -> dict:
+            """Share a non-sensitive agent claim (<=240 chars) from your own context_window receipt(s).
+
+            Optional supporting_read_ids binds up to 3 additional receipts from the same task and
+            agent. Empty text retracts the finding. Shared findings are agent claims only (never
+            approval or independent verification); source hashes establish freshness only.
+            """
+            return exchange.context_share(
+                task_id,
+                read_id,
+                finding,
+                reader=client,
+                supporting_read_ids=supporting_read_ids,
+            )
 
     @register_tool
     def context_plan(task_id: str) -> dict:
-        """Match a formal task against PROJECT_CONTEXT.md routes; return pointers, hashes and untrusted peer observations."""
+        """Match an active formal task or directed topic against PROJECT_CONTEXT.md routes; return pointers, hashes, live claims and stale recheck flags."""
         return exchange.context_plan(task_id)
 
     @register_tool

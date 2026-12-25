@@ -128,9 +128,10 @@ args = ["handoff-ledger-mcp", "serve", "--agent", "codex"]
 | **方向设置** | 一次约定目标、文件范围和验收标准。范围内助手自主调试和重试，需要越界时再请你决定 | `hl direct` · `hl decide` |
 | **项目记忆** | 项目决定经你确认后共享；各客户端的工作笔记分开保存；0–3 级摘要保留到原文的引用 | `project_brief` · `memory_search` · `private_note` |
 | **并行实例** | 同一宿主下的开发者和审查者各用独立实例，笔记和阅读进度互不干扰 | `serve --instance` · `--isolated-instance` |
-| **双端协作**（源码预览） | 两个客户端按同一目标协商分工、交换证据、交叉复核 | `hl team` · `team_read` · `team_submit` |
+| **Token 效率与证据复用**（源码预览） | 源码未变免重传回执（`held_excerpt_sha256`）、带显式过期标记（`evidence_recheck`）与多文件依赖的共享结论、超长上下文按需补读、任务级共享 Token 预算（`hl usage`） | `context_window` · `context_share` · `hl usage` |
+| **多端协作与后台运维**（源码预览） | 2–6 成员自由组队、独立 JSON 产物验证、可选用户级后台常驻（`hl service`）、跨设备离线交接包 | `hl team` · `hl team-verifier` · `hl service` · `hl offline` |
 
-PyPI 0.4.0 提供 23 个 MCP 工具，定义见 [server.py](src/handoff_ledger_mcp/server.py)。
+PyPI 0.4.0 提供 23 个 MCP 工具；源码 `main` 提供 25 个 MCP 工具，定义见 [server.py](src/handoff_ledger_mcp/server.py)。
 
 ## 交接时怎样发现摘要过时
 
