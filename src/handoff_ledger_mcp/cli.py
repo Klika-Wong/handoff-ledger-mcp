@@ -360,6 +360,36 @@ def build_parser() -> argparse.ArgumentParser:
             subcommand.add_argument("--tokens", type=int, help="Additional token allowance for --action add-tokens")
         if name in ("supervise", "guard"):
             subcommand.add_argument("--idle", type=int, help="Optional idle timeout in seconds")
+    p_service = sub.add_parser("service", help="Opt-in operator-managed background lifecycle for approved schedules")
+    svc_sub = p_service.add_subparsers(dest="service_command", required=True)
+    p_svc_install = svc_sub.add_parser("install", help="Install an opt-in background service manifest and OS unit file")
+    p_svc_install.add_argument("--name", required=True, help="Service slug ([a-z][a-z0-9_-]{0,47})")
+    p_svc_install.add_argument("--plan", required=True, help="Trusted operator-owned JSON plan")
+    p_svc_install.add_argument("--approval", required=True, help="Active or paused schedule approval ID")
+    p_svc_install.add_argument("--idle", type=int, default=None, help="Optional idle exit timeout in seconds")
+    p_svc_install.add_argument("--lease", type=int, default=15, help="Worker lease seconds (5..3600)")
+    p_svc_install.add_argument("--restarts", type=int, default=3, help="Guard restart cap (0..10)")
+    p_svc_install.add_argument("--autostart", action="store_true", help="Opt in to writing a user-level OS autostart unit file")
+    p_svc_install.add_argument("--platform", choices=("linux", "macos", "windows"), default=None)
+    p_svc_install.add_argument("--unit-dir", default=None, help="Optional directory override for the opt-in autostart unit")
+    p_svc_start = svc_sub.add_parser("start", help="Start an installed service in the background")
+    p_svc_start.add_argument("--name", required=True)
+    p_svc_run = svc_sub.add_parser("run", help="Run an installed service in the foreground (used by start/OS managers)")
+    p_svc_run.add_argument("--name", required=True)
+    p_svc_status = svc_sub.add_parser("status", help="Inspect one or all installed background services")
+    p_svc_status.add_argument("--name", default=None)
+    p_svc_stop = svc_sub.add_parser("stop", help="Stop a running background service without revoking approval")
+    p_svc_stop.add_argument("--name", required=True)
+    p_svc_stop.add_argument("--timeout", type=float, default=8.0)
+    p_svc_restart = svc_sub.add_parser("restart", help="Stop and restart an installed background service")
+    p_svc_restart.add_argument("--name", required=True)
+    p_svc_restart.add_argument("--timeout", type=float, default=8.0)
+    p_svc_disable = svc_sub.add_parser("disable", help="Disable opt-in autostart while keeping the service record")
+    p_svc_disable.add_argument("--name", required=True)
+    p_svc_remove = svc_sub.add_parser("remove", help="Stop and remove an installed service and its autostart unit")
+    p_svc_remove.add_argument("--name", required=True)
+    p_svc_remove.add_argument("--revoke", action="store_true", help="Also irreversibly revoke the bound schedule approval")
+    p_svc_remove.add_argument("--timeout", type=float, default=8.0)
     p_usage = sub.add_parser("usage", help="Inspect per-peer and task-level token usage and budget status")
     p_usage.add_argument("--topic", help="Optional topic filter")
     p_usage.add_argument("--approval", help="Optional schedule approval ID")
@@ -571,6 +601,59 @@ def main(argv: list[str] | None = None) -> int:
                 print(snippet, end="")
             else:
                 print(json.dumps(snippet, ensure_ascii=False, indent=2))
+            return 0
+
+        if args.command == "service":
+            from . import service
+
+            if args.service_command == "install":
+                exchange = Exchange(
+                    args.project,
+                    exchange_dir=args.exchange_dir,
+                    memory_dir=args.memory_dir,
+                )
+                result = service.install(
+                    exchange,
+                    name=args.name,
+                    plan_path=args.plan,
+                    approval=args.approval,
+                    home=args.home,
+                    idle=args.idle,
+                    lease=args.lease,
+                    restarts=args.restarts,
+                    autostart=args.autostart,
+                    platform=args.platform,
+                    unit_dir=args.unit_dir,
+                )
+            elif args.service_command == "start":
+                result = service.start(args.name, home=args.home)
+            elif args.service_command == "run":
+                result = service.run_service(args.name, home=args.home)
+                print(json.dumps(result, ensure_ascii=False), flush=True)
+                return int(bool(result.get("errors") or any(result["jobs"].get(k) for k in
+                            ("uncertain", "blocked", "budget", "conflict"))))
+            elif args.service_command == "status":
+                result = (
+                    service.status(args.name, home=args.home)
+                    if args.name
+                    else {"services": service.list_services(home=args.home)}
+                )
+            elif args.service_command == "stop":
+                result = service.stop(args.name, home=args.home, timeout=args.timeout)
+            elif args.service_command == "restart":
+                result = service.restart(args.name, home=args.home, timeout=args.timeout)
+            elif args.service_command == "disable":
+                result = service.disable(args.name, home=args.home)
+            elif args.service_command == "remove":
+                result = service.remove(
+                    args.name,
+                    home=args.home,
+                    revoke=args.revoke,
+                    timeout=args.timeout,
+                )
+            else:
+                raise ConnectorError("unknown service subcommand")
+            print(json.dumps(result, ensure_ascii=False, indent=2))
             return 0
 
         exchange = Exchange(
