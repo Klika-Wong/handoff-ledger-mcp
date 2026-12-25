@@ -118,6 +118,18 @@ python examples/resume_demo.py
 
 `hl doctor` reports the detected project, storage access hints, Git and SQLite FTS5. Two local MCP processes in a disposable repository check tool discovery, project binding, handoff persistence, file drift and stale writes. A failed check returns a nonzero exit code. A local pass leaves external client support unverified.
 
+### Reuse findings between agents
+
+```sh
+python -X utf8 examples/finding_reuse_demo.py
+```
+
+Two local ledger connections stand in for two agents. Agent A shares one finding per source with `context_share`. Agent B sees both in `task_resume`, then one source changes and B reads only that one again. The script prints each finding with its author, `source:line` and the start of the source hash, and each source B has to read. It uses synthetic files and no model account.
+
+- **Freshness only.** A finding stays in `evidence` while its source, the project brief and the task specification are unchanged. That says nothing about whether the claim is right. It is not a review, a decision or an acceptance.
+- **Stale findings are omitted, not labeled.** To see what to read again, compare `sources` from `context_plan` with the sources named in `evidence`. A deleted source leaves `sources` too and appears in `unavailable` as a position and a reason without its path. The ledger does not say whether a missing finding is stale, retracted or was never shared.
+- **One source per finding.** A claim that rests on two files needs one finding for each. At most three live findings are shown per task.
+
 ### Try the handoff
 
 1. Run `python examples/client_fixture.py`. Open the same printed directory in both clients. In that directory use the same virtual environment to generate the two configs described above. Use `hl --project . config --installed` with the appropriate format and distinct `--agent` names. Reload both clients. Check the project and agent in each `handoff_status` response.
