@@ -82,7 +82,6 @@ class TestSystemPaths(unittest.TestCase):
                 ex._paths()
                 self.assertEqual(ex.list_handoffs(), [])
                 mf.indexed_counts()
-
             with patch("handoff_ledger_mcp.exchange.os.lstat", side_effect=zero_nlink_journal), \
                     patch("handoff_ledger_mcp.memory_flow.os.lstat", side_effect=zero_nlink_journal):
                 ex._paths()
