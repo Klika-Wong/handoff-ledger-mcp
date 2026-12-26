@@ -315,6 +315,8 @@ def build_parser() -> argparse.ArgumentParser:
     group.add_argument("--goal", required=True)
     group.add_argument("--calls", required=True, type=int)
     group.add_argument("--chars", type=int, default=300000)
+    group.add_argument("--tokens", type=int, help="Optional shared token allowance across automatic team rounds")
+    group.add_argument("--token-output-reserve", type=int, help="Optional per-peer output token reserve (requires --tokens)")
     group.add_argument("--codex-model")
     group.add_argument("--antigravity-model")
     group.add_argument("--roster", help="Operator-owned JSON file: 2..6 peers with id, host and model")
@@ -393,6 +395,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_usage = sub.add_parser("usage", help="Inspect per-peer and task-level token usage and budget status")
     p_usage.add_argument("--topic", help="Optional topic filter")
     p_usage.add_argument("--approval", help="Optional schedule approval ID")
+    p_usage.add_argument("--run", help="Optional team run ID")
     p_listen.add_argument("--context", choices=("head", "task", "shared"), default="head")
     p_listen.add_argument("--topic", required=True)
     p_listen.add_argument("--host", choices=("codex", "antigravity"), required=True)
@@ -732,13 +735,21 @@ def main(argv: list[str] | None = None) -> int:
             if args.manual and args.resume:
                 raise ValueError("manual teams continue via MCP")
             inputs = (args.goal, args.calls, args.chars, models)
-            ident = args.resume or team.create(exchange, *inputs, manual=args.manual, roster=roster)
+            token_kwargs = dict(
+                tokens=args.tokens,
+                token_output_reserve=args.token_output_reserve,
+            )
+            ident = args.resume or team.create(
+                exchange, *inputs, manual=args.manual, roster=roster, **token_kwargs
+            )
             def report(item):
                 print(json.dumps(item, ensure_ascii=False), flush=True)
             report(dict(run=ident))
             if args.manual:
                 return 0
-            result = team.run(exchange, ident, *inputs, roster=roster, emit=report)
+            result = team.run(
+                exchange, ident, *inputs, roster=roster, emit=report, **token_kwargs
+            )
             report(result)
             return 0 if result["board"]["phase"] == "peer_reviewed" else 3
 
@@ -788,7 +799,7 @@ def main(argv: list[str] | None = None) -> int:
             from . import token_budget
 
             print(json.dumps(
-                token_budget.report(exchange, topic=args.topic, approval=args.approval),
+                token_budget.report(exchange, topic=args.topic, approval=args.approval, run=args.run),
                 ensure_ascii=False, indent=2,
             ))
             return 0

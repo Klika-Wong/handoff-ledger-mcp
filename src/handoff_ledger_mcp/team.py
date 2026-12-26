@@ -6,7 +6,7 @@ import json
 import time
 import uuid
 
-from . import artifact_verifier, hosts, schedules, team_protocol as protocol
+from . import artifact_verifier, hosts, schedules, team_protocol as protocol, token_budget
 from .peer_context import digest, encoded
 
 TURN_TIMEOUT = 600  # Conservative wall-clock reservation age limit, not process-liveness detection.
@@ -39,32 +39,82 @@ def roster_config(roster):
     return result
 
 
-def config(ex, goal, calls, chars, manual, models=None, *, roster=None):
+def config(
+    ex,
+    goal,
+    calls,
+    chars,
+    manual,
+    models=None,
+    *,
+    roster=None,
+    tokens=None,
+    token_output_reserve=None,
+):
     protocol.start(goal)
     if type(calls) is not int or not 1 <= calls <= 40 or type(chars) is not int or not 1 <= chars <= 4000000:
         raise ValueError("calls must be 1..40 and chars 1..4000000")
+    if tokens is not None:
+        if manual:
+            raise ValueError("tokens budget applies only to automatic team runs")
+        if type(tokens) is not int or not 1 <= tokens <= token_budget.MAX_TOKEN_LIMIT:
+            raise ValueError(f"tokens must be 1..{token_budget.MAX_TOKEN_LIMIT}")
+    if token_output_reserve is not None:
+        if tokens is None:
+            raise ValueError("token_output_reserve requires tokens")
+        if (type(token_output_reserve) is not int
+                or not 0 <= token_output_reserve <= token_budget.MAX_OUTPUT_RESERVE):
+            raise ValueError(f"token_output_reserve must be 0..{token_budget.MAX_OUTPUT_RESERVE}")
+    token_suffix = (
+        ["tokens-v1", tokens, token_budget.DEFAULT_OUTPUT_RESERVE if token_output_reserve is None else token_output_reserve]
+        if tokens is not None
+        else []
+    )
     if roster is not None:
         roster = roster_config(roster)
         if models is not None:
             raise ValueError("use roster models instead of legacy host models")
-        return digest([str(ex.database), goal, calls, chars, manual, "roster-v1", roster])
+        return digest([str(ex.database), goal, calls, chars, manual, "roster-v1", roster, *token_suffix])
     if (not isinstance(models, dict) or set(models) != set(protocol.PEERS)
             or not all(isinstance(v, str) and hosts._MODEL.fullmatch(v) for v in models.values())):
         raise ValueError("two exact host models required")
-    return digest([str(ex.database), goal, calls, chars, manual, models])
+    return digest([str(ex.database), goal, calls, chars, manual, models, *token_suffix])
 
 
-def create(ex, goal, calls, chars, models=None, *, manual=False, roster=None):
-    key = config(ex, goal, calls, chars, manual, models, roster=roster)
+def create(
+    ex,
+    goal,
+    calls,
+    chars,
+    models=None,
+    *,
+    manual=False,
+    roster=None,
+    tokens=None,
+    token_output_reserve=None,
+):
+    key = config(
+        ex, goal, calls, chars, manual, models,
+        roster=roster, tokens=tokens, token_output_reserve=token_output_reserve,
+    )
     roster = roster_config(roster) if roster is not None else None
     board = dict(protocol.start(goal, roster), models=(
         {p["id"]: p["model"] for p in roster} if roster else models if not manual else {}))
     ident = uuid.uuid4().hex
+    reserve = (
+        token_budget.DEFAULT_OUTPUT_RESERVE
+        if token_output_reserve is None
+        else token_output_reserve
+    )
     with ex.connect() as db:
         db.execute("BEGIN IMMEDIATE")
         db.execute("INSERT INTO teams VALUES(?,?,?)", (ident, encoded(board), manual))
-        db.execute("""INSERT INTO schedules(id,fingerprint,state,expires,calls,chars)
-                   VALUES(?,?,?,?,?,?)""", (ident, key, "active", time.time()+86400, calls, chars))
+        db.execute(
+            """INSERT INTO schedules(
+                id,fingerprint,state,expires,calls,chars,token_limit,token_output_reserve
+            ) VALUES(?,?,?,?,?,?,?,?)""",
+            (ident, key, "active", time.time() + 86400, calls, chars, tokens, reserve),
+        )
     return ident
 
 
@@ -97,6 +147,10 @@ def read(ex, ident, actor=None, revision=None, *, host=None):
         board, manual, quota = _load(db, ident)
         actor = _bound_actor(board, actor, host)
         quota.pop("fingerprint")
+        limit = quota.get("token_limit")
+        quota["token_remaining"] = (
+            None if limit is None else limit - quota["token_spent"] - quota["token_reserved"]
+        )
         turns = _turns(db, ident, board["revision"])
         available = [a for a in protocol.pending(board) if a not in turns]
         log = [dict(r) for r in db.execute("""SELECT revision,actor,phase,status,started,ended,chars
@@ -144,7 +198,7 @@ def _publish(db, ident, board):
     return True
 
 
-def _record(db, ident, board, actor, answer):
+def _record(db, ident, board, actor, answer, *, usage=None, reconcile_tokens=False):
     current, _, _ = _load(db, ident)
     if current["revision"] != board["revision"] or current["phase"] != board["phase"]:
         raise ValueError("turn interrupted or no longer current")
@@ -153,18 +207,59 @@ def _record(db, ident, board, actor, answer):
             WHERE run=? AND revision=? AND actor=? AND status='running'""",
             (encoded(answer), time.time(), ident, board["revision"], actor)).rowcount:
         raise ValueError("stale or duplicate turn")
+    if reconcile_tokens:
+        token_budget.reconcile(
+            db,
+            ident,
+            f"team:{ident}",
+            actor,
+            board["revision"],
+            reply_text=encoded(answer),
+            raw_usage=usage,
+        )
+
+
+def _prompt_text(board, actor):
+    return encoded(protocol.prompt(board, actor))
 
 
 def _size(board, actor):
-    return len(encoded(protocol.prompt(board, actor)))
+    return len(_prompt_text(board, actor))
 
 
-def _reserve(db, ident, board, actor):
-    size = _size(board, actor)
+def _reserve(
+    db,
+    ident,
+    board,
+    actor,
+    *,
+    record_tokens=False,
+    model="",
+    output_reserve=token_budget.DEFAULT_OUTPUT_RESERVE,
+):
+    prompt_text = _prompt_text(board, actor)
+    size = len(prompt_text)
     if not schedules.charge(db, ident, size):
         raise ValueError("budget exhausted or inactive")
     db.execute("""INSERT INTO team_turns(run,revision,actor,phase,status,started,chars)
         VALUES(?,?,?,?,'running',?,?)""", (ident, board["revision"], actor, board["phase"], time.time(), size))
+    if record_tokens:
+        est_in = token_budget.estimate_tokens(prompt_text)
+        reservation = token_budget.reservation_tokens(est_in, output_reserve)
+        token_budget.record_reservation(
+            db,
+            plan=ident,
+            topic=f"team:{ident}",
+            agent=actor,
+            revision=board["revision"],
+            model=model,
+            reserved_tokens=reservation,
+            est_input_tokens=est_in,
+        )
+        db.execute(
+            "UPDATE schedules SET token_reserved=token_reserved+? WHERE id=?",
+            (reservation, ident),
+        )
 
 
 def submit(ex, ident, actor, revision, answer, *, host=None):
@@ -190,6 +285,7 @@ def _halt(db, ident, board, code, **detail):
         db.execute("UPDATE schedules SET state='finished' WHERE id=? AND state IN ('active','paused')", (ident,))
         db.execute("""UPDATE team_turns SET status='uncertain',ended=?
             WHERE run=? AND status='running'""", (time.time(), ident))
+        token_budget.mark_uncertain_for_plan(db, ident)
 
 
 def unavailable(ex, ident, actor, reason, *, leaving=False, host=None):
@@ -220,33 +316,55 @@ def _invoke(ex, ident, board, actor, respond):
         with ex.connect() as db:
             if schedules.details(db, ident)["state"] != "active":
                 raise ValueError("approval changed before launch")
-        answer = respond(protocol.prompt(board, actor), protocol.schema(board))
+        raw = respond(protocol.prompt(board, actor), protocol.schema(board))
+        if isinstance(raw, token_budget.TeamReplyWithUsage):
+            answer, usage = raw.answer, raw.usage
+        else:
+            answer, usage = raw, None
         with ex.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             if schedules.details(db, ident)["state"] not in ("active", "paused"):
                 raise ValueError("approval expired or revoked")
-            _record(db, ident, board, actor, answer)
+            _record(db, ident, board, actor, answer, usage=usage, reconcile_tokens=True)
     except Exception:
         with ex.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             db.execute("""UPDATE team_turns SET status='uncertain',ended=?
                 WHERE run=? AND revision=? AND actor=? AND status='running'""",
                 (time.time(), ident, board["revision"], actor))
+            token_budget.mark_uncertain(db, ident, f"team:{ident}", actor, board["revision"])
             if "roster" in board:
                 current, _, _ = _load(db, ident)
                 _halt(db, ident, current, "uncertain_turn", peer=actor)
         raise
 
 
-def run(ex, ident, goal, calls, chars, models=None, *, roster=None, factory=hosts.team_responder, emit=None):
+def run(
+    ex,
+    ident,
+    goal,
+    calls,
+    chars,
+    models=None,
+    *,
+    roster=None,
+    tokens=None,
+    token_output_reserve=None,
+    factory=hosts.team_responder,
+    emit=None,
+):
     """Resume only with the same operator-approved inputs. Never resubmit an uncertain call."""
-    key = config(ex, goal, calls, chars, False, models, roster=roster)
+    key = config(
+        ex, goal, calls, chars, False, models,
+        roster=roster, tokens=tokens, token_output_reserve=token_output_reserve,
+    )
     roster = roster_config(roster) if roster is not None else None
     expected_models = {p["id"]: p["model"] for p in roster} if roster else models
     endpoints = {p["id"]: p["host"] for p in roster} if roster else {a: a for a in protocol.PEERS}
     clients = {}
     with ThreadPoolExecutor(max_workers=len(endpoints)) as pool:
         while True:
+            paused_event = None
             with ex.connect() as db:
                 db.execute("BEGIN IMMEDIATE")
                 board, manual, quota = _load(db, ident)
@@ -273,12 +391,60 @@ def run(ex, ident, goal, calls, chars, models=None, *, roster=None, factory=host
                         quota["spent"] + sum(_size(board, a) for a in actors) > quota["chars"]):
                     db.execute("UPDATE schedules SET state='budget' WHERE id=?", (ident,))
                     break
-                if all(a in clients for a in actors):
+                output_reserve = (
+                    quota["token_output_reserve"]
+                    if quota.get("token_output_reserve") is not None
+                    else token_budget.DEFAULT_OUTPUT_RESERVE
+                )
+                round_reserve = sum(
+                    token_budget.reservation_tokens(
+                        token_budget.estimate_tokens(_prompt_text(board, a)),
+                        output_reserve,
+                    )
+                    for a in actors
+                )
+                if quota["token_limit"] is not None:
+                    remaining = quota["token_limit"] - quota["token_spent"] - quota["token_reserved"]
+                    if round_reserve > remaining:
+                        reason = (
+                            f"token allowance exceeded before team round {board['revision']} ({board['phase']}): "
+                            f"estimated round reservation {round_reserve} tokens "
+                            f"(peers={len(actors)}, output_reserve={output_reserve}) "
+                            f"> remaining {remaining} of {quota['token_limit']} "
+                            f"(spent={quota['token_spent']}, reserved={quota['token_reserved']}, "
+                            f"estimator={token_budget.ESTIMATOR})"
+                        )
+                        db.execute(
+                            "UPDATE schedules SET state='paused', pause_reason=? WHERE id=? AND state='active'",
+                            (reason, ident),
+                        )
+                        paused_event = dict(
+                            event="paused",
+                            run=ident,
+                            revision=board["revision"],
+                            phase=board["phase"],
+                            pause_reason=reason,
+                        )
+                if paused_event is not None:
+                    dispatch = False
+                elif all(a in clients for a in actors):
                     for actor in actors:
-                        _reserve(db, ident, board, actor)
+                        _reserve(
+                            db,
+                            ident,
+                            board,
+                            actor,
+                            record_tokens=True,
+                            model=expected_models[actor],
+                            output_reserve=output_reserve,
+                        )
                     dispatch = True
                 else:
                     dispatch = False
+            if paused_event is not None:
+                if emit:
+                    emit(paused_event)
+                break
             if not dispatch:
                 for actor in actors:
                     if actor not in clients:

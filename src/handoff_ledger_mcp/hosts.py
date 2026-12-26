@@ -14,7 +14,7 @@ import time
 import warnings
 
 from . import token_budget
-from .token_budget import ReplyWithUsage
+from .token_budget import ReplyWithUsage, TeamReplyWithUsage
 
 _FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 _MODEL = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,99}")
@@ -523,10 +523,19 @@ def team_responder(project, host, model):
         )
         try:
             with tempfile.TemporaryDirectory(prefix="ledger-team-", ignore_cleanup_errors=True) as root:
-                raw = invoke(path, model, root, prompt, **({"timeout": 300} if host == "codex" else {}))
+                if invoke is _DEFAULT_CODEX:
+                    raw, usage = _codex_with_usage(path, model, root, prompt, timeout=300)
+                elif invoke is _DEFAULT_ANTIGRAVITY:
+                    raw, usage = _antigravity_with_usage(path, model, root, prompt)
+                else:
+                    raw = invoke(path, model, root, prompt, **({"timeout": 300} if host == "codex" else {}))
+                    usage = None
             if len(raw) > 120000:
                 raise ValueError("peer reply too large")
-            return json.loads(raw.strip().removeprefix('```json').removesuffix('```').strip())
+            parsed = json.loads(raw.strip().removeprefix('```json').removesuffix('```').strip())
+            if usage is not None and isinstance(parsed, dict):
+                return TeamReplyWithUsage(answer=parsed, usage=usage)
+            return parsed
         except (json.JSONDecodeError, KeyError, subprocess.SubprocessError) as exc:
             raise ValueError("incomplete peer reply, inspect before retrying") from exc
 

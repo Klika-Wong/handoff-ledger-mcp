@@ -26,7 +26,7 @@ _USAGE_KEYS = {
 }
 
 OBSERVABILITY_LIMITS = (
-    "Only topic-listener dispatches managed through this ledger are recorded; team runs are not included.",
+    "Only topic-listener and automatic team dispatches managed through this ledger are recorded; manual team turns are not included.",
     "Independent host calls, manual CLI/IDE sessions, and external retries outside the ledger cannot be observed.",
     "When provider token counters are missing or a dispatch outcome is uncertain, exact provider billing is unknown.",
     "Local estimates cover task JSON and validated summary text, excluding host instructions, operator briefs and hidden output.",
@@ -39,6 +39,14 @@ class ReplyWithUsage:
     """Optional structured return value for responders that report provider token usage."""
 
     summary: str
+    usage: dict[str, Any] | None = None
+
+
+@dataclass(frozen=True)
+class TeamReplyWithUsage:
+    """Optional structured return value for team responders that report provider token usage."""
+
+    answer: dict[str, Any]
     usage: dict[str, Any] | None = None
 
 
@@ -513,23 +521,46 @@ def _aggregate(rows: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-def report(ex, *, topic: str | None = None, approval: str | None = None) -> dict[str, Any]:
-    """Build a task-level and per-peer token usage report."""
+def report(
+    ex,
+    *,
+    topic: str | None = None,
+    approval: str | None = None,
+    run: str | None = None,
+) -> dict[str, Any]:
+    """Build a task-level, team-run, and per-peer token usage report."""
+    import json
     from . import schedules
+
+    if run is not None and approval is not None and approval != run:
+        raise ValueError("run and approval refer to different schedules")
+    effective_plan = run if run is not None else approval
 
     clauses = []
     params: list[Any] = []
     if topic is not None:
         clauses.append("topic=?")
         params.append(topic)
-    if approval is not None:
+    if effective_plan is not None:
         clauses.append("plan=?")
-        params.append(approval)
+        params.append(effective_plan)
     where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
 
     with ex.connect() as db:
         # Keep usage rows and schedule headroom on the same read snapshot.
         db.execute("BEGIN")
+        team_meta = None
+        if run is not None:
+            trow = db.execute("SELECT id, board, manual FROM teams WHERE id=?", (run,)).fetchone()
+            if trow is None:
+                raise ValueError("unknown team run")
+            board = json.loads(trow["board"])
+            team_meta = {
+                "run": run,
+                "manual": bool(trow["manual"]),
+                "phase": board.get("phase"),
+                "revision": board.get("revision"),
+            }
         rows = [
             dict(r)
             for r in db.execute(
@@ -538,8 +569,8 @@ def report(ex, *, topic: str | None = None, approval: str | None = None) -> dict
             )
         ]
         budget = None
-        if approval is not None:
-            info = schedules.details(db, approval)
+        if effective_plan is not None:
+            info = schedules.details(db, effective_plan)
             limit = info["token_limit"]
             spent = info["token_spent"]
             reserved = info["token_reserved"]
@@ -564,8 +595,12 @@ def report(ex, *, topic: str | None = None, approval: str | None = None) -> dict
         by_peer.setdefault(row["agent"], []).append(row)
         by_topic.setdefault(row["topic"], []).append(row)
 
+    scope: dict[str, Any] = {"topic": topic, "approval": approval}
+    if run is not None:
+        scope["run"] = run
+
     result: dict[str, Any] = {
-        "scope": {"topic": topic, "approval": approval},
+        "scope": scope,
         "estimator": ESTIMATOR,
         "billing_disclaimer": (
             f"Local estimates use {ESTIMATOR} and are not exact provider billing. "
@@ -579,4 +614,6 @@ def report(ex, *, topic: str | None = None, approval: str | None = None) -> dict
     }
     if budget is not None:
         result["budget"] = budget
+    if team_meta is not None:
+        result["team"] = team_meta
     return result
