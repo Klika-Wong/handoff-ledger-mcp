@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import json
 import time
 import uuid
@@ -127,6 +128,171 @@ def recent(ex):
             CASE WHEN s.expires<=? AND s.state IN ('active','paused') THEN 'expired'
                  ELSE s.state END AS state,s.used,s.calls FROM teams t JOIN schedules s ON t.id=s.id
             ORDER BY t.rowid DESC LIMIT 20""", (time.time(),))]
+
+
+def draft_task(
+    ex,
+    run_id: str,
+    files: list[str],
+    acceptance: list[str],
+    *,
+    title: str | None = None,
+    goal: str | None = None,
+    tasks: list[str] | None = None,
+    actor: str = "maintainer",
+) -> dict:
+    """Operator CLI only: create a draft formal task linked to a peer_reviewed team run.
+
+    Never edits working-tree files, never approves scope, and never claims the task.
+    """
+    snapshot = read(ex, run_id)
+    board = snapshot["board"]
+    if board.get("phase") != "peer_reviewed":
+        raise ValueError("team run must be peer_reviewed before creating a draft task")
+    work_map = board.get("work") or {}
+    if not work_map:
+        raise ValueError("team run has no published artifacts")
+    if tasks is not None:
+        if not isinstance(tasks, list) or not tasks:
+            raise ValueError("provide at least one deliverable task ID")
+        selected = list(dict.fromkeys(tasks))
+        missing = [k for k in selected if k not in work_map]
+        if missing:
+            raise ValueError("unknown team deliverable: " + ", ".join(missing))
+    else:
+        selected = sorted(work_map)
+
+    verif_summary = snapshot.get("independent_verification") or {}
+    artifacts = []
+    for key in selected:
+        item = work_map[key]
+        verif = verif_summary.get(key) or {}
+        artifacts.append(
+            {
+                "task": key,
+                "version": item["version"],
+                "digest": item["digest"],
+                "artifact_sha256": hashlib.sha256(item["artifact"].encode("utf-8")).hexdigest(),
+                "verification_receipt_id": verif.get("id"),
+                "verification_status_at_draft": verif.get("status", "not_run"),
+                "verification_verifier": verif.get("verifier"),
+            }
+        )
+
+    provenance = {
+        "run_id": run_id,
+        "board_revision": board["revision"],
+        "phase": board["phase"],
+        "contract": str(board.get("contract", ""))[:500],
+        "artifacts": artifacts,
+    }
+    draft_title = title if title is not None else f"Team draft: {board['goal']}"[:160]
+    if goal is None:
+        lines = [
+            f"Derived from peer-reviewed team run {run_id} (revision {board['revision']}).",
+            f"Team goal: {board['goal']}",
+        ]
+        if board.get("contract"):
+            lines.append(f"Contract: {board['contract']}")
+        lines.append("Linked artifacts:")
+        for art in artifacts:
+            receipt_note = art["verification_receipt_id"] or "none"
+            lines.append(
+                f"- {art['task']} v{art['version']} digest={art['digest']} "
+                f"(receipt={receipt_note}, status={art['verification_status_at_draft']})"
+            )
+        draft_goal = "\n".join(lines)[:8000]
+    else:
+        draft_goal = goal
+    return ex.propose_task(
+        draft_title,
+        draft_goal,
+        files,
+        acceptance,
+        author=actor,
+        team_provenance=provenance,
+    )
+
+
+def provenance_status(ex, team_provenance: dict | None) -> dict | None:
+    """Read-only live provenance and verification receipt status for a team-drafted task."""
+    if not isinstance(team_provenance, dict) or not team_provenance.get("run_id"):
+        return None
+    run_id = team_provenance["run_id"]
+    warnings: list[str] = []
+    board = None
+    try:
+        with ex.connect() as db:
+            db.execute("BEGIN")
+            row = db.execute("SELECT board FROM teams WHERE id=?", (run_id,)).fetchone()
+            if row is not None:
+                board = json.loads(row["board"])
+    except Exception:
+        board = None
+    if board is None:
+        warnings.append("linked_team_run_missing")
+
+    live_artifacts = []
+    for art in team_provenance.get("artifacts") or []:
+        task_key = art.get("task")
+        receipt_id = art.get("verification_receipt_id")
+        artifact_changed = False
+        if board is not None:
+            current = (board.get("work") or {}).get(task_key)
+            if (
+                not isinstance(current, dict)
+                or current.get("version") != art.get("version")
+                or current.get("digest") != art.get("digest")
+            ):
+                artifact_changed = True
+                if "linked_artifact_changed" not in warnings:
+                    warnings.append("linked_artifact_changed")
+
+        live_status = "not_run"
+        live_reason = "not_authorized"
+        revoked = False
+        stale = artifact_changed
+        if receipt_id:
+            try:
+                receipt = artifact_verifier.read(ex, receipt_id)
+                live_status = receipt["status"]
+                live_reason = receipt["effective_reason"]
+                revoked = receipt.get("revoked_at") is not None or live_reason == "revoked"
+                stale = stale or bool(receipt.get("stale"))
+                if revoked and "linked_verification_revoked" not in warnings:
+                    warnings.append("linked_verification_revoked")
+                elif receipt.get("cancelled_at") is not None and live_status != "verified":
+                    if "linked_verification_cancelled" not in warnings:
+                        warnings.append("linked_verification_cancelled")
+                elif receipt.get("stale") and "linked_artifact_changed" not in warnings:
+                    warnings.append("linked_artifact_changed")
+            except ValueError:
+                live_status = "not_run"
+                live_reason = "receipt_missing"
+                if "linked_verification_missing" not in warnings:
+                    warnings.append("linked_verification_missing")
+
+        live_artifacts.append(
+            {
+                "task": task_key,
+                "version": art.get("version"),
+                "digest": art.get("digest"),
+                "artifact_sha256": art.get("artifact_sha256"),
+                "verification_receipt_id": receipt_id,
+                "verification_status": live_status,
+                "effective_reason": live_reason,
+                "revoked": revoked,
+                "stale": stale,
+            }
+        )
+
+    return {
+        "run_id": run_id,
+        "board_revision": team_provenance.get("board_revision"),
+        "phase": board.get("phase") if board else team_provenance.get("phase"),
+        "artifacts": live_artifacts,
+        "warnings": warnings,
+    }
 
 
 def _publish(db, ident, board):

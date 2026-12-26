@@ -128,7 +128,40 @@ def _approve_memory_entry(mf: MemoryFlow, entry_id: str, actor: str) -> dict:
     )
 
 
+def _show_team_provenance(exchange: Exchange, task: dict, prov: dict | None = None) -> None:
+    body = task.get("body") or {}
+    if not body.get("team_provenance"):
+        return
+    if prov is None:
+        from . import team
+        prov = team.provenance_status(exchange, body["team_provenance"])
+    if not prov:
+        return
+    print(
+        f"  Team provenance: run={prov['run_id']} rev={prov.get('board_revision')}",
+        file=sys.stderr,
+    )
+    for art in prov.get("artifacts") or []:
+        receipt = art.get("verification_receipt_id") or "none"
+        print(
+            f"    - artifact {art['task']} v{art['version']} digest={art['digest']} "
+            f"receipt={receipt} status={art['verification_status']} ({art['effective_reason']})",
+            file=sys.stderr,
+        )
+    if "linked_verification_revoked" in prov.get("warnings", []):
+        print(
+            f"  WARNING [{task['id'][:8]}] Linked independent verification receipt was revoked!",
+            file=sys.stderr,
+        )
+    if "linked_artifact_changed" in prov.get("warnings", []):
+        print(
+            f"  WARNING [{task['id'][:8]}] Linked team artifact changed since draft creation!",
+            file=sys.stderr,
+        )
+
+
 def _preview_approval(exchange: Exchange, task: dict) -> None:
+    _show_team_provenance(exchange, task)
     scope = exchange.approval_scope(task)
     if scope["state"] == "unavailable":
         raise ConnectorError("Cannot inspect draft scope: " + scope["diagnostic"])
@@ -216,6 +249,7 @@ def _show_review(exchange: Exchange, task: dict, checks: dict) -> None:
     show(f"\n[Review Task] {body['title']} ({task['id'][:8]})")
     show(f"  Worker: {task.get('worker')}")
     show(f"  Summary: {(task.get('result') or {}).get('summary', '')}")
+    _show_team_provenance(exchange, task, checks.get("team_provenance"))
     for condition in body["acceptance"]:
         show(f"  Check manually: {condition}")
     approved = [f["path"] for f in body["baseline"]["files"]]
@@ -327,6 +361,17 @@ def build_parser() -> argparse.ArgumentParser:
     missing.add_argument("--run", required=True)
     missing.add_argument("--peer", required=True)
     missing.add_argument("--reason", required=True)
+    draft = sub.add_parser(
+        "team-draft",
+        help="Bridge a peer_reviewed team run into a draft formal task without approving or editing files",
+    )
+    draft.add_argument("--run", required=True, help="Peer-reviewed team run ID")
+    draft.add_argument("--file", action="append", required=True, help="Allowlisted existing file path (repeatable)")
+    draft.add_argument("--accept", action="append", required=True, help="Acceptance criterion (repeatable)")
+    draft.add_argument("--task", action="append", help="Optional deliverable task ID filter (repeatable)")
+    draft.add_argument("--title", help="Optional draft task title")
+    draft.add_argument("--goal", help="Optional draft task goal override")
+    draft.add_argument("--actor", default="maintainer")
     verifier = sub.add_parser("team-verifier", help="Operator-only exact-artifact verification")
     verification = verifier.add_subparsers(dest="verifier_command", required=True)
     approval = verification.add_parser("authorize", help="Approve one installed or allowlisted verifier invocation")
@@ -716,8 +761,25 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(result, ensure_ascii=False))
             return 3 if action == "run" and result["status"] != "verified" else 0
 
-        if args.command in ("team", "team-status", "team-unavailable"):
+        if args.command in ("team", "team-status", "team-unavailable", "team-draft"):
             from . import team
+            if args.command == "team-draft":
+                print(
+                    json.dumps(
+                        team.draft_task(
+                            exchange,
+                            args.run,
+                            args.file,
+                            args.accept,
+                            title=args.title,
+                            goal=args.goal,
+                            tasks=args.task,
+                            actor=args.actor,
+                        ),
+                        ensure_ascii=False,
+                    )
+                )
+                return 0
             if args.command == "team-unavailable":
                 print(json.dumps(team.unavailable(exchange, args.run, args.peer, args.reason), ensure_ascii=False))
                 return 0
@@ -858,6 +920,7 @@ def main(argv: list[str] | None = None) -> int:
             if args.task:
                 if not args.verdict or not args.evidence:
                     raise ConnectorError("--verdict and --evidence are required when --task is given")
+                _show_team_provenance(exchange, exchange.get(args.task))
                 result = exchange.review(args.task, args.verdict, args.evidence)
             else:
                 result = _interactive_review(exchange, auto_yes=args.yes)
