@@ -148,6 +148,7 @@ class TaskResumeOutput(_ToolOutput):
     related_memory: list[dict[str, Any]] | None = Field(default=None, description="Active memory entries relevant to this task.")
     changes: dict[str, Any] | None = Field(default=None, description="Incremental handoff changes since since_revision with next_revision and has_more.")
     task_memory: dict[str, Any] | None = Field(default=None, description="Incremental task-scoped memory events after after_seq with next_seq and has_more.")
+    team_provenance: dict[str, Any] | None = Field(default=None, description="Live provenance and independent verification receipt status when drafted from a peer-reviewed team run.")
 
 
 class ContextPlanOutput(_ToolOutput):

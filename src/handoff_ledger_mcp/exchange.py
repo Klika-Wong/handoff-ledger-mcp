@@ -571,6 +571,8 @@ class Exchange:
         files: list[str],
         acceptance: list[str],
         author: str = "worker",
+        *,
+        team_provenance: dict | None = None,
     ) -> dict:
         """Draft a strict-mode task for human/controller approval (cannot be claimed until approved)."""
         text(title, 160)
@@ -594,6 +596,8 @@ class Exchange:
             proposed_by=author,
             proposed_at=datetime.now(timezone.utc).isoformat(),
         )
+        if team_provenance is not None:
+            body["team_provenance"] = team_provenance
         task_id = uuid.uuid4().hex
         with self.connect() as db:
             db.execute(
@@ -725,10 +729,14 @@ class Exchange:
             )
         if scope["outside"]:
             errors.append("changes outside allowlist: " + json.dumps(scope["outside"], ensure_ascii=False))
-        return {
+        result_checks = {
             "integrity": check, "scope": scope, "errors": errors,
             "changed_from_baseline": [p for p in submitted if submitted[p] != baseline.get(p)],
         }
+        if body.get("team_provenance"):
+            from . import team
+            result_checks["team_provenance"] = team.provenance_status(self, body["team_provenance"])
+        return result_checks
 
     def review(self, task_id: str, verdict: str, evidence: str) -> dict:
         if verdict not in ("accepted", "blocked"):

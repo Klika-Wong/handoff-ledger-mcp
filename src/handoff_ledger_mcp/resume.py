@@ -87,6 +87,14 @@ def resume(exchange: Exchange, task_id: str) -> dict:
         )
         if result["recoveries"]:
             result["warnings"].append("recovered_task_check_handoff_revision")
+        if body.get("team_provenance"):
+            from . import team
+            prov = team.provenance_status(exchange, body["team_provenance"])
+            if prov is not None:
+                result["team_provenance"] = prov
+                for warning in prov["warnings"]:
+                    if warning not in result["warnings"]:
+                        result["warnings"].append(warning)
         if state in ("queued", "running", "review", "blocked"):
             try:
                 plan = exchange.context_plan(task_id)
