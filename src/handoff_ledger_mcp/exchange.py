@@ -220,6 +220,21 @@ class Exchange:
                          saved_at=checkpoints.metadata(row["receipt"]).get("saved_at"))
                     for row in rows]
 
+    def handoff_stall_count(self, task_id: str, *, up_to: int | None = None) -> int:
+        """Read-only tail count of consecutive unchanged failing handoff revisions."""
+        text(task_id, 64)
+        if up_to is not None and (type(up_to) is not int or up_to < 0):
+            raise ConnectorError("up_to must be a non-negative integer")
+        if up_to == 0:
+            return 0
+        with self.connect() as db:
+            rows = db.execute(
+                "SELECT receipt FROM handoff_history "
+                "WHERE task_id=? AND (? IS NULL OR revision <= ?) ORDER BY revision DESC",
+                (task_id, up_to, up_to),
+            )
+            return checkpoints.stall_count(row["receipt"] for row in rows)
+
     def direction_history(self, topic, before=None):
         with self.connect() as db:
             return directions.history(db, text(topic, 64), before)
