@@ -888,6 +888,13 @@ def main(argv: list[str] | None = None) -> int:
                 result = exchange.task_handoff(topic, at_revision=args.at)
                 if not result["revision"]:
                     raise ConnectorError("no handoff for this topic")
+                stalled = exchange.handoff_stall_count(topic, up_to=result["revision"])
+                result["stall_count"] = stalled
+                if not result.get("historical") and stalled >= checkpoints.STALL_WARNING_THRESHOLD:
+                    result["warnings"] = ["stalled_handoff_loop"]
+                    result["next_action"] = (
+                        "Pause and ask the operator to re-scope before writing another handoff."
+                    )
                 if args.markdown:
                     print(checkpoints.markdown(result), end="")
                     if result.get("direction"):

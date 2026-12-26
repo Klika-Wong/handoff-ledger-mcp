@@ -1,5 +1,6 @@
 """Read-only cross-agent progress from public ledger records. No native chat access."""
 
+from . import checkpoints
 from .context_routes import ContextRouteError
 from .evidence import verify_manifest
 from .integrity import provenance
@@ -27,6 +28,11 @@ def resume(exchange: Exchange, task_id: str) -> dict:
     if formal and note["task_state"] != state:
         raise ConnectorError("task changed during resume; read the task again")
     receipt = note["receipt"]
+    stalled = (
+        exchange.handoff_stall_count(task_id, up_to=note["revision"])
+        if note["revision"]
+        else 0
+    )
     result = dict(
         task_id=task_id,
         mode=note["mode"],
@@ -42,6 +48,7 @@ def resume(exchange: Exchange, task_id: str) -> dict:
         check_counts={status: sum(c["status"] == status for c in note["checks"])
                       for status in ("passed", "failed", "not_run")},
         recheck_reasons=note["recheck_reasons"] if note["revision"] else [],
+        stall_count=stalled,
         next_action=_NEXT[state],
         warnings=[],
     )
@@ -135,6 +142,13 @@ def resume(exchange: Exchange, task_id: str) -> dict:
         result["warnings"].append("checks_incomplete_or_failed")
     if result["recheck_reasons"] and receipt["verified"]:
         result["warnings"].append("recheck_snapshot")
+    if stalled >= checkpoints.STALL_WARNING_THRESHOLD:
+        result["warnings"].append("stalled_handoff_loop")
+        if state not in ("accepted", "cancelled"):
+            result["next_action"] = (
+                "Pause and ask the operator to re-scope before writing another handoff. "
+                + result["next_action"]
+            )
     if result["warnings"]:
         result["next_action"] = (
             "Check warnings and original records first. " + result["next_action"]

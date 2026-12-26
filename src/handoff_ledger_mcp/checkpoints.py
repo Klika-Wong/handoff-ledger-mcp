@@ -9,6 +9,57 @@ import sqlite3
 
 from . import git_state
 
+STALL_WARNING_THRESHOLD = 3
+
+
+def _extract_checkpoint(entry) -> dict:
+    if isinstance(entry, str):
+        return metadata(entry)
+    if isinstance(entry, dict):
+        if "receipt" in entry:
+            raw = entry["receipt"]
+            if isinstance(raw, str):
+                return metadata(raw)
+            if isinstance(raw, dict):
+                cp = raw.get("checkpoint")
+                return cp if isinstance(cp, dict) else {}
+            return {}
+        if isinstance(entry.get("checkpoint"), dict):
+            return entry["checkpoint"]
+        return entry
+    return {}
+
+
+def _has_non_passing_check(meta: dict) -> bool:
+    checks = meta.get("checks")
+    return (
+        isinstance(checks, list)
+        and bool(checks)
+        and any(isinstance(c, dict) and c.get("status") != "passed" for c in checks)
+    )
+
+
+def stall_count(entries) -> int:
+    """Count consecutive newest-first revisions with identical fingerprint and non-passing checks.
+
+    Returns 0 unless at least 2 consecutive revisions share the same non-empty file
+    manifest fingerprint and non-passing checks, so a single fresh failing checkpoint
+    or a file edit always resets the count to 0.
+    """
+    anchor_fp = None
+    streak = 0
+    for entry in entries:
+        meta = _extract_checkpoint(entry)
+        fp = meta.get("fingerprint")
+        if not isinstance(fp, str) or not fp or not _has_non_passing_check(meta):
+            break
+        if anchor_fp is None:
+            anchor_fp = fp
+        elif fp != anchor_fp:
+            break
+        streak += 1
+    return streak if streak >= 2 else 0
+
 
 # Keep the latest-row table readable by 0.1.x. Import only the last surviving
 # revision of a legacy topic; never manufacture lost versions or capture times.
@@ -146,8 +197,13 @@ def markdown(note: dict) -> str:
     lines = ["# Handoff", "", literal(note["task_id"]), "",
              f"Revision {note['revision']} · {note['saved_at'] or 'unknown date'}",
              f"Recommended action: {note['recommended_action']}",
-             f"Task state: {note['task_state'] or 'ad-hoc'}",
-             "", "## Summary", "", literal(note["summary"])]
+             f"Task state: {note['task_state'] or 'ad-hoc'}"]
+    if note.get("stall_count", 0) >= STALL_WARNING_THRESHOLD:
+        lines.append(
+            f"Stall warning: stalled_handoff_loop ({note['stall_count']} consecutive "
+            "unchanged failing revisions; pause and ask the operator to re-scope)"
+        )
+    lines.extend(["", "## Summary", "", literal(note["summary"])])
     for key, value in note["progress"].items():
         lines.extend(["", "## " + key.title(), "", literal(value)])
     lines.extend(["", "## Verification", "",
