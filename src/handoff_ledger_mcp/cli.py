@@ -329,13 +329,14 @@ def build_parser() -> argparse.ArgumentParser:
     missing.add_argument("--reason", required=True)
     verifier = sub.add_parser("team-verifier", help="Operator-only exact-artifact verification")
     verification = verifier.add_subparsers(dest="verifier_command", required=True)
-    approval = verification.add_parser("authorize", help="Approve one installed verifier invocation")
+    approval = verification.add_parser("authorize", help="Approve one installed or allowlisted verifier invocation")
     approval.add_argument("--run", required=True)
     approval.add_argument("--task", required=True)
-    approval.add_argument("--verifier", required=True, choices=("json-object",))
+    approval.add_argument("--verifier", required=True, help="Built-in json-object or allowlisted verifier ID")
     approval.add_argument("--version", required=True, type=int, help="Exact board.work task version")
     approval.add_argument("--digest", required=True, help="Exact board.work task digest")
     approval.add_argument("--timeout", type=int, default=5, help="Deadline in seconds, 1..30")
+    verification.add_parser("list", help="List built-in and operator-allowlisted local verifiers")
     for action in ("run", "revoke", "cancel", "receipt"):
         command = verification.add_parser(action)
         command.add_argument("--receipt", required=True)
@@ -701,9 +702,11 @@ def main(argv: list[str] | None = None) -> int:
             if action == "authorize":
                 result = artifact_verifier.authorize(
                     exchange, args.run, args.task, args.verifier, args.version, args.digest,
-                    timeout=args.timeout)
+                    timeout=args.timeout, home=args.home)
+            elif action == "list":
+                result = artifact_verifier.list_verifiers(exchange, home=args.home)
             elif action == "run":
-                result = artifact_verifier.run(exchange, args.receipt)
+                result = artifact_verifier.run(exchange, args.receipt, home=args.home)
             elif action in ("revoke", "cancel"):
                 result = artifact_verifier.control(exchange, args.receipt, action)
             elif action == "receipt":
