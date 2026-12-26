@@ -21,6 +21,7 @@ _USAGE_KEYS = {
     "cache_read_tokens",
     "cached_input_tokens",
     "cache_write_tokens",
+    "reasoning_tokens",
     "cached_included_in_input",
 }
 
@@ -29,7 +30,7 @@ OBSERVABILITY_LIMITS = (
     "Independent host calls, manual CLI/IDE sessions, and external retries outside the ledger cannot be observed.",
     "When provider token counters are missing or a dispatch outcome is uncertain, exact provider billing is unknown.",
     "Local estimates cover task JSON and validated summary text, excluding host instructions, operator briefs and hidden output.",
-    "Bundled host adapters currently return text only; provider counters require a responder returning ReplyWithUsage.",
+    "Bundled Codex and Antigravity adapters record provider token counters when emitted by the local CLI and fall back to local estimates otherwise.",
 )
 
 
@@ -70,6 +71,7 @@ def initialize(db) -> None:
             provider_output_tokens INTEGER,
             cache_read_tokens INTEGER,
             cache_write_tokens INTEGER,
+            reasoning_tokens INTEGER,
             cached_included_in_input INTEGER NOT NULL DEFAULT 0,
             reconciliation_source TEXT NOT NULL,
             reconciled_at REAL,
@@ -77,6 +79,9 @@ def initialize(db) -> None:
             PRIMARY KEY(plan, topic, agent, revision)
         )"""
     )
+    usage_columns = {row[1] for row in db.execute("PRAGMA table_info(token_usage)")}
+    if "reasoning_tokens" not in usage_columns:
+        db.execute("ALTER TABLE token_usage ADD COLUMN reasoning_tokens INTEGER")
     db.execute("CREATE INDEX IF NOT EXISTS token_usage_topic ON token_usage(topic, agent)")
     db.execute("CREATE INDEX IF NOT EXISTS token_usage_plan ON token_usage(plan, topic, agent)")
 
@@ -114,6 +119,7 @@ def normalize_usage(raw_usage: dict[str, Any] | None) -> dict[str, Any]:
             "output_tokens": None,
             "cache_read_tokens": None,
             "cache_write_tokens": None,
+            "reasoning_tokens": None,
             "cached_included_in_input": False,
         }
     if not isinstance(raw_usage, dict):
@@ -127,6 +133,7 @@ def normalize_usage(raw_usage: dict[str, Any] | None) -> dict[str, Any]:
     cache_read = _opt_nonneg_int(raw_usage.get("cache_read_tokens"), "cache_read_tokens")
     cached_in = _opt_nonneg_int(raw_usage.get("cached_input_tokens"), "cached_input_tokens")
     cache_write = _opt_nonneg_int(raw_usage.get("cache_write_tokens"), "cache_write_tokens")
+    reasoning = _opt_nonneg_int(raw_usage.get("reasoning_tokens"), "reasoning_tokens")
 
     if cache_read is not None and cached_in is not None and cache_read != cached_in:
         raise ValueError("conflicting cache_read_tokens and cached_input_tokens")
@@ -149,6 +156,7 @@ def normalize_usage(raw_usage: dict[str, Any] | None) -> dict[str, Any]:
         "output_tokens": out,
         "cache_read_tokens": resolved_cache_read,
         "cache_write_tokens": cache_write,
+        "reasoning_tokens": reasoning,
         "cached_included_in_input": included,
     }
 
@@ -181,6 +189,7 @@ def _budget_charge(
     out = norm["output_tokens"]
     cache_read = norm["cache_read_tokens"]
     cache_write = norm["cache_write_tokens"]
+    reasoning = norm["reasoning_tokens"]
     included = norm["cached_included_in_input"]
 
     total = _provider_total(inp, out, cache_read, cache_write, included)
@@ -190,11 +199,14 @@ def _budget_charge(
     if cache_read is not None:
         # A measured subset is a lower bound when its input total is missing.
         charged_input = max(charged_input, cache_read) if included else charged_input + cache_read
-    charged = charged_input + (out if out is not None else est_out)
+    charged_output = out if out is not None else est_out
+    if out is None and reasoning is not None:
+        charged_output = max(charged_output, reasoning)
+    charged = charged_input + charged_output
     if cache_write is not None:
         charged += cache_write
     source = "partial_estimate" if any(
-        value is not None for value in (inp, out, cache_read, cache_write)
+        value is not None for value in (inp, out, cache_read, cache_write, reasoning)
     ) else "estimated"
     return charged, source
 
@@ -263,6 +275,7 @@ def reconcile(
                provider_output_tokens=?,
                cache_read_tokens=?,
                cache_write_tokens=?,
+               reasoning_tokens=?,
                cached_included_in_input=?,
                reconciliation_source=?,
                reconciled_at=?
@@ -274,6 +287,7 @@ def reconcile(
             norm["output_tokens"],
             norm["cache_read_tokens"],
             norm["cache_write_tokens"],
+            norm["reasoning_tokens"],
             int(norm["cached_included_in_input"]),
             source,
             time.time(),
@@ -408,6 +422,7 @@ def _aggregate(rows: list[dict[str, Any]]) -> dict[str, Any]:
     p_out: int | None = None
     p_cache_read: int | None = None
     p_cache_write: int | None = None
+    p_reasoning: int | None = None
     p_total: int | None = None
     measured_in = 0
     measured_out = 0
@@ -430,6 +445,7 @@ def _aggregate(rows: list[dict[str, Any]]) -> dict[str, Any]:
         out = row["provider_output_tokens"]
         cache_read = row["cache_read_tokens"]
         cache_write = row["cache_write_tokens"]
+        reasoning = row.get("reasoning_tokens")
         included = bool(row["cached_included_in_input"])
 
         if inp is not None:
@@ -444,6 +460,8 @@ def _aggregate(rows: list[dict[str, Any]]) -> dict[str, Any]:
             p_cache_read = (p_cache_read or 0) + cache_read
         if cache_write is not None:
             p_cache_write = (p_cache_write or 0) + cache_write
+        if reasoning is not None:
+            p_reasoning = (p_reasoning or 0) + reasoning
 
         row_total = _provider_total(inp, out, cache_read, cache_write, included)
         if row_total is not None:
@@ -471,6 +489,7 @@ def _aggregate(rows: list[dict[str, Any]]) -> dict[str, Any]:
             "output_tokens": p_out,
             "cache_read_tokens": p_cache_read,
             "cache_write_tokens": p_cache_write,
+            "reasoning_tokens": p_reasoning,
             "total_tokens": p_total,
             "measured_input_dispatches": measured_in,
             "unknown_input_dispatches": dispatches - measured_in,
