@@ -209,7 +209,7 @@ def connect(config):
         channel = _join(slot, config)
         if channel:
             return channel
-        from .service import _exclusive_runner_lock
+        from .runner_lock import _exclusive_runner_lock
         until = monotonic() + 6
         # A bounded set of startup locks. Never hold one during user work.
         gate = slot.parent / (slot.name[0] + ".lock")
