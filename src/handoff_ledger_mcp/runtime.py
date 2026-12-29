@@ -124,6 +124,21 @@ class Channel:
     def poll(self):
         return self.status
 
+    def wait_for_host_exit(self):
+        # On Windows an exiting shared host holds its original working directory
+        # until process exit. Never terminate a host still serving a peer.
+        import win32api
+        import win32con
+        import win32event
+        try:
+            handle = win32api.OpenProcess(win32con.SYNCHRONIZE, False, self.pid)
+        except win32api.error:
+            return  # Already stopped or inaccessible.
+        try:
+            win32event.WaitForSingleObject(handle, 1000)
+        finally:
+            handle.Close()
+
     def wait(self):
         return self.status if self.status is not None else 1
 

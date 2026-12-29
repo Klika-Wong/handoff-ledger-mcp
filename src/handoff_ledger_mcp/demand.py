@@ -329,7 +329,7 @@ def demand_server(base, exchange, identity):
                         tasks.start_soon(self.recover)
                     try:
                         incoming, outgoing = streams
-                        # Only the private shared-worker adapter has a control channel.
+                        # Only private controller transports can report silent settlement.
                         if stdin is not None and hasattr(stdin, "track_requests"):
                             incoming = stdin.track_requests(incoming)
                         await low.run(incoming, outgoing, options)

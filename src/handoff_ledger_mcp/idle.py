@@ -34,6 +34,18 @@ def _packet(line):
     return {}
 
 
+class _WorkerPipe:
+    """Adapt only the private controller pipe, never a public SDK connection."""
+    @staticmethod
+    def recv_bytes():
+        return sys.stdin.buffer.readline()
+
+    @staticmethod
+    def send_bytes(frame):
+        sys.stdout.buffer.write(frame)
+        sys.stdout.buffer.flush()
+
+
 def _worker():
     # Read a private bootstrap frame before handing the original pipe to the SDK.
     from .exchange import Exchange
@@ -43,9 +55,10 @@ def _worker():
     sys.stdout.buffer.write(_READY)
     sys.stdout.buffer.flush()
     state = {}
-    # SDK 1 closes stdout when leaving stdio_server. Keep a private duplicate.
+    from .runtime import _Streams
     with os.fdopen(os.dup(sys.stdout.fileno()), "wb") as control:
-        serve(exchange, **config["options"], _resume=config["resume"], _save=state)
+        serve(exchange, **config["options"], _resume=config["resume"], _save=state,
+              _streams=_Streams(_WorkerPipe()))
         control.write(_STATE + _encode(state))
 
 
@@ -263,6 +276,9 @@ def serve(exchange, **options):
                 deadline = monotonic() + CHECK
     finally:
         if link.process:
+            proc = link.process
             link.close()
+            if os.name == "nt" and hasattr(proc, "wait_for_host_exit"):
+                proc.wait_for_host_exit()
         else:
             link.observe()

@@ -174,3 +174,29 @@ class Dormant(unittest.TestCase):
         self.assertTrue(self.sink.frames.empty())
         self.assertTrue(self.link.idle(0))
         self.assertEqual(self.call("handoff_status")["identity"], "codex:active")
+
+    def test_cancelled_dedicated_worker_can_sleep_and_wake(self):
+        import time
+        from unittest.mock import patch
+        from mcp.shared.message import ServerMessageMetadata
+        from handoff_ledger_mcp.idle import _encode
+
+        if not hasattr(ServerMessageMetadata, "on_request_unanswered"):
+            self.skipTest("SDK does not support silent settlement")
+        with patch("handoff_ledger_mcp.runtime.connect", return_value=None):
+            self.start()
+            with self.ex.connect() as db:
+                db.execute("BEGIN EXCLUSIVE")
+                self.seq += 1
+                key = self.seq
+                self.link.forward(_encode(dict(jsonrpc="2.0", id=key, method="tools/call",
+                    params={"name": "handoff_status", "arguments": {}})))
+                self.send("notifications/cancelled", {"requestId": key}, notify=True)
+                self.assertFalse(self.link.idle(0))
+            deadline = time.monotonic() + 8
+            while self.link.inflight and time.monotonic() < deadline:
+                time.sleep(.02)
+            self.assertFalse(self.link.inflight)
+            self.assertTrue(self.sink.frames.empty())
+            self.assertTrue(self.link.idle(0))
+            self.assertEqual(self.call("handoff_status")["identity"], "codex:active")
