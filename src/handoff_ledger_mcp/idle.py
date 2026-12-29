@@ -17,6 +17,7 @@ IDLE = 60
 CHECK = 45
 _READY = b"LEDGER/1\n"
 _STATE = b"LEDGER/STATE "
+_SETTLED = b"LEDGER/SETTLED "
 
 
 def _encode(value):
@@ -71,9 +72,16 @@ class Link:
         project = dict(project=str(ex.project), exchange_dir=ex.exchange_dir_name, memory_dir=ex.memory_dir_name)
         config = dict(project=project, options=self.options, resume=self.snapshot)
         from .runtime import connect
-        proc = self.process = connect(config) or self._dedicated(config)
-        if proc.stdout.readline().rstrip() != _READY.rstrip():
-            raise RuntimeError("Ledger worker startup failed")
+        proc = connect(config)
+        if proc is None or not proc.ready():
+            proc = self._dedicated(config)
+            if proc.stdout.readline().rstrip() != _READY.rstrip():
+                proc.stdin.close()
+                proc.stdout.close()
+                proc.wait()
+                raise RuntimeError("Ledger worker startup failed")
+        # Never retry a handshake or business frame after this point.
+        self.process = proc
         self._attach(proc)
 
     def _dedicated(self, config):
@@ -110,6 +118,16 @@ class Link:
             if raw.startswith(_STATE):
                 self.snapshot = json.loads(raw[len(_STATE):])
                 return
+            if raw.startswith(_SETTLED):
+                # A cancelled SDK request finished with no JSON-RPC response.
+                # Never release an active call just because cancellation was requested.
+                key = json.loads(raw[len(_SETTLED):])
+                with self.lock:
+                    self.inflight.discard(key)
+                    if key == self.list_id:
+                        self.list_id = self.catalog = None
+                    self.last = monotonic()
+                continue
             message = _packet(raw)
             with self.lock:
                 if self.hello is None and "result" in message and "id" in message:

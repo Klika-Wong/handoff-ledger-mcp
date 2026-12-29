@@ -137,3 +137,40 @@ class Dormant(unittest.TestCase):
         self.link.inflight.add(77)
         self.assertFalse(self.link.idle(0))
         self.assertIsNotNone(self.link.process)
+
+    def test_cancelled_call_only_settles_on_its_own_connection(self):
+        import time
+        from mcp.shared.message import ServerMessageMetadata
+        from handoff_ledger_mcp.idle import _encode
+
+        if not hasattr(ServerMessageMetadata, "on_request_unanswered"):
+            self.skipTest("SDK does not support silent settlement")
+        other = Dormant()
+        other.setUp()
+        self.addCleanup(other.doCleanups)
+        other.link.exchange = self.ex
+        other.link.options.update(instance="second")
+        self.start()
+        other.start()
+        self.assertEqual(self.link.process.pid, other.link.process.pid)
+        with self.ex.connect() as db:
+            db.execute("BEGIN EXCLUSIVE")
+            for session in (self, other):
+                session.seq += 1
+                session.link.forward(_encode(dict(jsonrpc="2.0", id=session.seq, method="tools/call",
+                    params={"name": "handoff_status", "arguments": {}})))
+            # Let both handlers enter the blocking read before cancelling one.
+            time.sleep(.2)
+            self.send("notifications/cancelled", {"requestId": self.seq}, notify=True)
+            time.sleep(.1)
+            self.assertFalse(other.link.idle(0))
+        result = other.sink.frames.get(timeout=10)
+        self.assertEqual(result["id"], other.seq)
+        self.assertEqual(result["result"]["structuredContent"]["identity"], "codex:second")
+        deadline = time.monotonic() + 5
+        while self.link.inflight and time.monotonic() < deadline:
+            time.sleep(.02)
+        self.assertFalse(self.link.inflight)
+        self.assertTrue(self.sink.frames.empty())
+        self.assertTrue(self.link.idle(0))
+        self.assertEqual(self.call("handoff_status")["identity"], "codex:active")

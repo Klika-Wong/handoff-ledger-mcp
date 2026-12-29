@@ -11,7 +11,7 @@ import sys
 from threading import Condition, Thread
 from time import monotonic, sleep
 
-from .idle import _READY, _STATE, _encode
+from .idle import _READY, _SETTLED, _STATE, _encode
 from .paths import is_link, normalize_system_prefix
 
 
@@ -37,7 +37,9 @@ def _directory():
             raise OSError("no private runtime directory")
         folder = base / "HandoffLedger-IPC"
     else:
-        folder = normalize_system_prefix(Path("/tmp")) / ("hl-ipc-" + str(os.geteuid()))
+        # On macOS /tmp is a system alias. Expand the full child path so
+        # the startup lock can still reject every other symlink in its path.
+        folder = normalize_system_prefix(Path("/tmp") / ("hl-ipc-" + str(os.geteuid())))
     folder.mkdir(mode=0o700, exist_ok=True)
     info = folder.lstat()
     if is_link(folder) or not folder.is_dir() or (
@@ -93,6 +95,16 @@ class Channel:
         self.pid = pid
         self.status = None
 
+    def ready(self, timeout=5):
+        """Only the bootstrap has been sent. No client request can be replayed."""
+        try:
+            if self.pipe.poll(timeout) and self.pipe.recv_bytes(32) == _READY:
+                return True
+        except (EOFError, OSError, ValueError):
+            pass
+        self.close()
+        return False
+
     def readline(self):
         try:
             frame = self.pipe.recv_bytes()
@@ -137,6 +149,8 @@ def _join(slot, config):
     from multiprocessing.connection import Client
 
     try:
+        if is_link(slot) or not slot.is_file():
+            return None
         name, sealed, pid = json.loads(slot.read_bytes())
         pipe = Client(_address(slot.parent, name), authkey=_protect(sealed, slot.name, name))
         try:
@@ -150,6 +164,42 @@ def _join(slot, config):
     except (OSError, EOFError, ValueError, TypeError, AuthenticationError):
         pass
     return None
+
+
+def _remove_stale_socket(slot):
+    """Called under the startup gate. Leave live, unknown and non-socket paths alone."""
+    if os.name == "nt":
+        return
+    import socket
+    import stat
+    try:
+        if is_link(slot):
+            return
+        entry = slot.read_bytes()
+        name, _, pid = json.loads(entry)
+        if type(pid) is not int or pid <= 0:
+            return
+        address = _address(slot.parent, name)
+        endpoint = Path(address)
+        info = endpoint.lstat()
+        if info.st_uid != os.geteuid() or not stat.S_ISSOCK(info.st_mode):
+            return
+        try:
+            os.kill(pid, 0)
+            return
+        except ProcessLookupError:
+            pass
+        with socket.socket(socket.AF_UNIX) as probe:
+            probe.settimeout(.1)
+            try:
+                probe.connect(address)
+                return
+            except ConnectionRefusedError:
+                pass
+        if slot.read_bytes() == entry and os.path.samestat(info, endpoint.lstat()):
+            endpoint.unlink()
+    except (OSError, TypeError, ValueError, OverflowError):
+        pass
 
 
 def connect(config):
@@ -169,6 +219,7 @@ def connect(config):
                     channel = _join(slot, config)
                     if channel:
                         return channel
+                    _remove_stale_socket(slot)
                     child = _spawn(slot)
                     while child.poll() is None and monotonic() < until:
                         sleep(.04)
@@ -183,10 +234,47 @@ def connect(config):
     return None
 
 
+class _TrackedRequests:
+    """Retain the SDK transport context and report silent settlement to this link only."""
+
+    def __init__(self, stream, send):
+        self.stream = stream
+        self.send = send
+
+    def __getattr__(self, key):
+        return getattr(self.stream, key)
+
+    async def __aenter__(self):
+        await self.stream.__aenter__()
+        return self
+
+    async def __aexit__(self, *args):
+        return await self.stream.__aexit__(*args)
+
+    async def __aiter__(self):
+        from mcp.shared.message import ServerMessageMetadata, SessionMessage
+        from mcp_types import JSONRPCRequest
+
+        async for item in self.stream:
+            if (isinstance(item, SessionMessage) and item.metadata is None
+                    and isinstance(item.message, JSONRPCRequest)):
+                async def settled(key=item.message.id):
+                    await self.send(_SETTLED + _encode(key))
+                item.metadata = ServerMessageMetadata(on_request_unanswered=settled)
+            yield item
+
+
 class _Streams:
     """The SDK consumes explicit UTF-8 streams, never process-wide fd 0/1."""
     def __init__(self, pipe):
         self.pipe = pipe
+
+    def track_requests(self, stream):
+        from mcp.shared.message import ServerMessageMetadata
+        # 1.x uses an older message representation and has no settlement hook.
+        if not hasattr(ServerMessageMetadata, "on_request_unanswered"):
+            return stream
+        return _TrackedRequests(stream, self._send)
 
     def __aiter__(self):
         return self
@@ -201,9 +289,15 @@ class _Streams:
             raise StopAsyncIteration
         return line.decode("utf-8", errors="replace")
 
-    async def write(self, text):
+    async def _send(self, frame):
         import anyio
-        await anyio.to_thread.run_sync(self.pipe.send_bytes, text.encode("utf-8"))
+        if not hasattr(self, "_write_lock"):
+            self._write_lock = anyio.Lock()
+        async with self._write_lock:
+            await anyio.to_thread.run_sync(self.pipe.send_bytes, frame)
+
+    async def write(self, text):
+        await self._send(text.encode("utf-8"))
 
     async def flush(self):
         pass
@@ -275,7 +369,11 @@ def _host(scope):
     # client credential. Publish atomically under the owner's private directory.
     cookie = os.urandom(32) if os.name == 'nt' else None
     sealed = _protect(cookie, scope, name, seal=True)
-    with Listener(_address(folder, name), backlog=16, authkey=cookie) as listener:
+    address = _address(folder, name)
+    with Listener(address, backlog=16, authkey=cookie) as listener:
+        if os.name != "nt":
+            # Do not publish the slot if the socket cannot be restricted.
+            os.chmod(address, 0o600)
         tmp = folder / (name + ".tmp")
         entry = _encode([name, sealed, os.getpid()])
         try:

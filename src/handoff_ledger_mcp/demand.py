@@ -328,7 +328,11 @@ def demand_server(base, exchange, identity):
                     if self.recover_on_connect:
                         tasks.start_soon(self.recover)
                     try:
-                        await low.run(*streams, options)
+                        incoming, outgoing = streams
+                        # Only the private shared-worker adapter has a control channel.
+                        if stdin is not None and hasattr(stdin, "track_requests"):
+                            incoming = stdin.track_requests(incoming)
+                        await low.run(incoming, outgoing, options)
                     finally:
                         tasks.cancel_scope.cancel()
             finally:
