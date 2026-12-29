@@ -11,13 +11,14 @@ from .git_state import GitUnavailable, status
 LIMIT = 30
 
 
-def capture(root: Path, storage: tuple[str, ...], files: list[str] | None) -> dict:
+def capture(root: Path, storage: tuple[str, ...], files: list[str] | None, *, code=False) -> dict:
+    limit = 80 if code else LIMIT
     source = "explicit"
     diagnostic = None
     if files is not None:
         paths = list(dict.fromkeys(files))
-        if len(paths) > LIMIT:
-            raise ValueError(f"at most {LIMIT} distinct handoff files; split the handoff into topics")
+        if len(paths) > limit:
+            raise ValueError(f"at most {limit} distinct handoff files; split the handoff into topics")
     elif not (root / ".git").exists():
         paths, source = [], "non_git"
         diagnostic = GitUnavailable("non_git")
@@ -34,7 +35,7 @@ def capture(root: Path, storage: tuple[str, ...], files: list[str] | None) -> di
     entries = []
     seen = set()
     for index, path in enumerate(paths):
-        if len(entries) == LIMIT:
+        if len(entries) == limit:
             counts["limit"] = len(paths) - index
             break
         try:

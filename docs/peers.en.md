@@ -1,6 +1,66 @@
 # Local notifications and opt-in model listeners
 
-Use a trusted scratch project with this checkout installed. `hl discover` lists native hosts, models, live listeners and recent deliveries. Codex uses its local CLI model cache. Antigravity queries the CLI and confirms the exact model again at session start. Availability and quota can change.
+## One-command handoff
+
+`hl run "goal"` selects up to two installed clients in order of preference (antigravity, codex, claude, gemini, opencode). Sign in to your clients first. Requests use your quota. A single client returns a draft. Pick just one with `--only gemini`. Claude Code, Gemini CLI and OpenCode use their own model defaults unless pinned, for example `--from claude:haiku --to opencode:provider/model`. Detection includes current Windows npm installations of Claude Code and Gemini CLI and the OpenCode 2 desktop CLI. No persistent configuration edits are needed.
+
+- `hl clients` checks presence only. `hl run "goal" --dry-run` queries model catalogs without sending the goal.
+- When both are available, Antigravity drafts while Codex reviews. Use `hl discover` for their model lists. The other three CLIs validate their own model IDs and permissions at request time. Check login, gateway and quota on failure. No automatic provider fallback. Clients may retain sessions.
+- Keep goals within 1,200 characters and exclude secrets. Shell history may retain the goal. The local project ledger saves the goal and replies. Clients receive this run's text and routing metadata only. No project files, other topics or memories are attached. This flow cannot edit code or run tests.
+- Each invocation starts a fresh topic. Check the printed `hl resume run-…` or use `task_resume` in a bound MCP client. Failures stop without automatic retries. Review indicates a second response, not operator acceptance. Add `--json` for both replies, revisions and timing.
+
+## Code handoff
+
+Start in a trusted Git root. Preview the local selection with `--dry-run`. Confirm sharing and each diff by default. Use `--yes` only when you trust the checkout and authorize selected excerpt sharing, writes and local execution of modified code.
+
+```bash
+hl code "Add Cursor.COLUMN for Windows and keep the current row" --yes
+hl code "Fix rounding in order totals" --from claude --to codex --fallback gemini --dry-run
+hl code "Finish the fix" --take-over TOPIC --only opencode
+```
+
+- The CLI ranks tracked files by goal, symbols and test references. It inspects up to 600 candidates and selects up to four sources and four tests. Pin up to 64 sources and 16 tests by repeating `--file` and `--test`. Only existing sources are edited. Discovery supports Python unittest and JS files using node:test.
+- Without pins, allow up to 20 expansions of three files each within the same file count limits. Candidate paths come from Python imports and relative JavaScript imports present in both the Git index and the checkout, plus matching test names. Clients can request candidates. Failing test traces can also trigger expansion after an edit. Initial sharing consent covers further expansion. Dry runs show the first candidates only. Pin paths to disable expansion. Leading copyright notices in hash comments stay local.
+- Automatic selection adds `python -m unittest discover -s tests` when all selected tests are `test_*.py` under `tests/`. Node uses `node --test` for `.test.` files or the `test/` directory. Set `--suite unittest` or `--suite node` explicitly if needed. Without a listed Suite, only selected tests run. Run other project checks separately.
+- Check the baseline, back up and apply source batches, then retest and record results. Failed writes attempt rollback and preserve detected external changes. Every listed check must succeed for a clean exit. Use `--relay` for one layer of work per client before handing off on remaining failures.
+- Automatic code routing considers every installed supported client and discovers visible Antigravity and Codex models on demand. Claude Code, Gemini CLI and OpenCode use their defaults. This may send excerpts and shared notes to multiple providers and consume quota. Use `--from` alone for a starting point, `--to` or repeated `--fallback HOST:MODEL` to restrict the route, or `--only` to disable switching. Named alternatives can use another model on the same host.
+- Automatic routing groups Antigravity effort variants and skips confirmed depleted third-party pools. On explicit quota exhaustion, discard the interrupted reply and continue from the last complete edit with current checks and memory. An Antigravity quota banner also requires live confirmation from `agy usage --json`. Stop on passing checks. Each candidate gets at most two edit rounds, one for paired files or staged handoffs. Unavailable candidates can be skipped before submission. Generic 429s, timeouts, auth failures and invalid responses stop the run. Resume with the printed TOPIC when the route runs out.
+
+### Automatic quota recovery
+
+For a trusted checkout, use `hl code "goal" --yes --auto-resume`. This authorizes later unattended sharing with the original candidates, local edits and tests. If no candidate finishes and some explicitly report quota exhaustion, the command returns 2 (waiting, not a passing run). A detached local worker checks only those exhausted candidates. Antigravity and Codex use read-only usage checks with backoff from one to fifteen minutes. A failed status read never authorizes a model call. Clients without a supported balance API retry the actual task after at least fifteen minutes, backing off to hourly. These attempts may consume quota.
+
+Use `hl recovery list`, `hl recovery status TOPIC` and `hl recovery cancel TOPIC` from the same project. Cancellation prevents future dispatches and discards a pending answer before applying it. In-flight calls may still be billed. An interrupted waiting worker can be restarted with `hl recovery restart TOPIC` or `hl recovery revive` for all waiting jobs in this project. No OS service or login entry is installed. Keep the machine online. An interrupted in-flight job requires inspection before retry.
+
+The worker stores the authorized goal, project paths, model identifiers, status and checkpoint digest in the operator's ledger home outside the project. One worker holds a lock per topic. Before resuming it rechecks the recorded files, revision and scope. Stale evidence, uncertain replies or failed tests with no remaining eligible candidate require review. There is no indefinite loop on ordinary test failures. Without the flag, the command keeps its previous foreground behavior.
+
+### Working set and memory
+
+- Checkpoints verify paths, sizes and hashes up to 1 MiB per file. Each model request includes up to eight excerpts totaling 48 KiB by default. Set `--window-kib` from 8 through 96. Up to eight extra reads can request specific files and lines. Edits are limited to visible text. Scanning and verification still read files in chunks. Excerpt budgets do not bound process memory.
+- Use `hl board --memory` for the local operator editor. Long-term notes match the goal and filenames. Short-term notes follow one task. Folder notes apply to files in that directory and below. Long-term and folder notes are pinned. Short-term notes follow project retention. Other records retain their review controls.
+- Sharing a new note with `hl code` requires opting in. Up to four active notes, two per layer and 500 body characters each, can be selected. Disable a layer or use `--no-memory` for one run. This preserves task progress and leaves other shared memory tools unchanged. Keep private data out of shared notes. Recent titles record selection only.
+
+### Pin a single file manually
+
+Choose one existing source file and one test in a trusted project. Both files are shared in full with the selected clients, including uncommitted work. The model can propose replacements only in the source. Review each diff and press y to back up the file, apply the change and run the test. The next client gets the updated files, prior summary and test results.
+
+```bash
+hl code "Finish the edge cases and fix failing tests" --file totals.py --test test_totals.py --from claude --to gemini
+```
+
+Alternatively, start with `--only claude` and continue in another process. Replace TOPIC with the printed code- identifier.
+
+```bash
+hl code "Continue the fix" --take-over TOPIC --to opencode --file totals.py --test test_totals.py
+```
+
+- Use project-relative UTF-8 paths. Pairs up to 32 KiB each retain the small-file workflow. Larger files use windows. Links, sensitive paths, ambiguous anchors, overlapping edits and stale checkpoints block writes. Keep backups in project ledger storage private.
+- Python unittest and Node's built-in runner execute project and generated code locally with your user permissions. Review changes in a disposable checkout. Use `--yes` to skip confirmations only for trusted runs. `--dry-run` checks paths and routing only.
+- Failed tests can pass to the next turn. A final failing test returns nonzero. Inspect `hl resume TOPIC` after conflicts, host errors or timeouts. The command does not commit or push.
+
+## Subscribe to a topic
+
+Use a trusted scratch project with this checkout installed. `hl discover` lists native hosts, models, live listeners and recent deliveries. Codex checks its cache first and queries the CLI catalog if the cache is empty or missing. Antigravity queries the CLI and confirms the exact model again at session start. Availability and quota can change.
 
 `hl watch --topic checkout --idle 60` emits JSON lines with checkpoint revisions, scoped memory event metadata and listener status. Resume with `--since-revision` and `--after-seq` after processing. No model is invoked. MCP clients can inspect `handoff_status.peers` for live listeners and the last 30 deliveries. MCP tools cannot launch providers or increase the approved budget.
 

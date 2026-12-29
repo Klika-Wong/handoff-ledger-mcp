@@ -1,6 +1,7 @@
 """Opt-in, text-only listeners. No executable paths or launch arguments from the ledger."""
 from __future__ import annotations
 
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -13,7 +14,7 @@ import threading
 import time
 import warnings
 
-from . import token_budget
+from . import quota, token_budget
 from .token_budget import ReplyWithUsage, TeamReplyWithUsage
 
 _FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -250,6 +251,9 @@ def parse_antigravity_usage(prompt_result, updates=()) -> dict | None:
 
 def executable(host, project):
     """Use installed native binaries only. Never resolve from the current project."""
+    from . import providers
+    if host in providers.NAMES:
+        return providers.executable(host, project)
     command = {"codex": "codex", "antigravity": "agy"}[host]
     candidates = []
     if os.name == "nt":
@@ -277,6 +281,28 @@ def _env():
     return env
 
 
+def _codex_models(path):
+    def visible(data):
+        if not isinstance(data, dict) or not isinstance(data.get("models"), list):
+            return []
+        return [m["slug"] for m in data["models"] if isinstance(m, dict)
+                and m.get("visibility") == "list" and isinstance(m.get("slug"), str)
+                and _MODEL.fullmatch(m["slug"])]
+
+    home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+    try:
+        cached = visible(json.loads((home / "models_cache.json").read_text(encoding="utf-8")))
+        if cached:
+            return cached, "cli_cache"
+    except (FileNotFoundError, ValueError):
+        pass
+    # A newly signed-in CLI may have no cache until its first catalog refresh.
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
+        proc = subprocess.run([path, "debug", "models"], cwd=directory, capture_output=True,
+                              timeout=15, env=_env(), creationflags=_FLAGS, check=True)
+    return visible(json.loads(proc.stdout)), "cli"
+
+
 def catalog(project, host):
     path = executable(host, project)
     result = dict(host=host, installed=bool(path), models=[], source="unavailable")
@@ -284,10 +310,7 @@ def catalog(project, host):
         return result
     try:
         if host == "codex":
-            home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
-            data = json.loads((home / "models_cache.json").read_text(encoding="utf-8"))
-            names = [m["slug"] for m in data["models"] if m.get("visibility") == "list"]
-            source = "cli_cache"
+            names, source = _codex_models(path)
         else:
             with tempfile.TemporaryDirectory() as directory:
                 p = subprocess.run([path, "models"], cwd=directory, capture_output=True,
@@ -317,10 +340,13 @@ def _codex_with_usage(path, model, directory, prompt, *, timeout=_TIMEOUT):
         stdout = exc.stdout or b""
         if isinstance(stdout, bytes):
             stdout = stdout.decode("utf-8", errors="replace")
+        quota.inspect_failure(stdout)
         if "turn.completed" not in stdout:
             raise ValueError("Codex timed out without a completed turn") from exc
         p = subprocess.CompletedProcess(cmd, 0, stdout=stdout)
+    quota.inspect_failure(p.stdout)
     if p.returncode:
+        quota.inspect_failure(p.stderr)
         errors = (p.stderr + p.stdout).lower()
         reason = next((s for s in ("unsupported model", "not supported", "usage limit",
                                    "not logged in", "unauthorized", "timed out", "connection",
@@ -348,8 +374,57 @@ def _codex(path, model, directory, prompt, *, timeout=_TIMEOUT):
     return _codex_with_usage(path, model, directory, prompt, timeout=timeout)[0]
 
 
+_THIRD_PARTY_NOTICE = re.compile(
+    r"⚠\ufe0f? Third-party quota reached\. Please switch to Gemini models or upgrade "
+    r"your subscription to increase your limits\. Resets in (?:\d{1,4}[dhms]){1,4}\."
+)
+
+
+def _check_antigravity_limit(path, directory, model, reply):
+    """ACP may finish normally with a quota banner. Never trust text alone."""
+    if not model.startswith(("claude-", "gpt-")):
+        return
+    # A final warning can follow chunks of a now incomplete edit. Require
+    # the exact terminal banner AND an independent live zero-balance check.
+    start = reply.rfind("⚠", max(0, len(reply) - 512))
+    if start > 0 and reply[:start].strip() and not reply.lstrip().startswith(("{", chr(96) * 3)):
+        return
+    if start < 0 or not _THIRD_PARTY_NOTICE.fullmatch(" ".join(reply[start:].split())):
+        return
+    try:
+        status = subprocess.run(
+            [path, "usage", "--json"], cwd=directory, env=_env(),
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            encoding="utf-8", timeout=20, creationflags=_FLAGS, check=True)
+        groups = json.loads(status.stdout)["command"]["data"]["groups"]
+    except (OSError, subprocess.SubprocessError, KeyError, TypeError, ValueError):
+        return
+    if not isinstance(groups, list):
+        return
+    for group in groups:
+        if not isinstance(group, dict) or group.get("name") != "Claude and GPT models":
+            continue
+        buckets = group.get("buckets")
+        if not isinstance(buckets, list):
+            continue
+        for bucket in buckets:
+            if not isinstance(bucket, dict) or bucket.get("disabled", False) is not False:
+                continue
+            remaining = bucket.get("remaining_fraction")
+            if type(remaining) in (int, float) and remaining == 0:
+                raise quota.Exhausted("Antigravity confirmed exhausted third-party quota",
+                                      pool="agy-third-party", partial=bool(reply[:start].strip()))
+
+
 def _antigravity_with_usage(path, model, directory, prompt):
+    with _antigravity_session(path, directory) as (_, ask):
+        return ask(model, prompt)
+
+
+@contextmanager
+def _antigravity_session(path, directory):
     """Use an isolated ACP session. The host never receives a filesystem capability."""
+    model = None
     proc = subprocess.Popen(
         [path, "--settings", '{"modelProvider":"","useG1Credits":false}', "acp", "--sandbox"],
         cwd=directory, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
@@ -396,6 +471,11 @@ def _antigravity_with_usage(path, model, directory, prompt):
                     send(id=frame["id"], error={"code": -32601, "message": "Unavailable"})
             elif not kind and frame.get("id") == n:
                 if "error" in frame:
+                    try:
+                        quota.check(frame["error"])
+                    except quota.Exhausted as exc:
+                        exc.partial = any(chunks)
+                        raise
                     raise ValueError("Antigravity failed at " + method)
                 return frame.get("result") or {}
         raise ValueError("Antigravity timed out")
@@ -409,14 +489,30 @@ def _antigravity_with_usage(path, model, directory, prompt):
             raise ValueError("Antigravity personal login unavailable")
         rpc(2, "authenticate", methodId="oauth-personal")
         state = rpc(3, "session/new", cwd=directory, mcpServers=[])
-        if model not in [x["modelId"] for x in state["models"]["availableModels"]]:
-            raise ValueError("Requested model unavailable in session")
-        sid = state["sessionId"]
-        rpc(4, "session/set_model", sessionId=sid, modelId=model)
-        out = rpc(5, "session/prompt", sessionId=sid, prompt=[dict(type="text", text=prompt)])
-        if out.get("stopReason") != "end_turn":
-            raise ValueError("Antigravity did not finish")
-        return "".join(chunks), parse_antigravity_usage(out, prompt_updates)
+        models = [x["modelId"] for x in state["models"]["availableModels"]]
+
+        def ask(selected, prompt):
+            nonlocal model, deadline
+            if model is not None or selected not in models:
+                raise ValueError("Requested model unavailable in session")
+            model = selected
+            deadline = time.monotonic() + _TIMEOUT
+            sid = state["sessionId"]
+            rpc(4, "session/set_model", sessionId=sid, modelId=model)
+            out = rpc(5, "session/prompt", sessionId=sid, prompt=[dict(type="text", text=prompt)])
+            reply = "".join(chunks)
+            if out.get("stopReason") != "end_turn":
+                try:
+                    quota.check(out)
+                    quota.check({"code": out.get("stopReason")})
+                except quota.Exhausted as exc:
+                    exc.partial = bool(reply)
+                    raise
+                raise ValueError("Antigravity did not finish")
+            _check_antigravity_limit(path, directory, model, reply)
+            return reply, parse_antigravity_usage(out, prompt_updates)
+
+        yield models, ask
     finally:
         proc.stdin.close()
         if proc.poll() is None:
@@ -444,7 +540,32 @@ def responder(project, host, model, brief):
     path = executable(host, project)
     if not path or model not in catalog(project, host)["models"]:
         raise ValueError("host/model unavailable, check hl discover")
-    invoke = {"codex": _codex, "antigravity": _antigravity}[host]
+    return _bound_responder(path, host, model, brief)
+
+
+def _invoke(path, host, model, prompt, *, acp=None):
+    from . import providers
+    if acp is not None:
+        return acp(model, prompt)
+    with tempfile.TemporaryDirectory(prefix="ledger-inference-", ignore_cleanup_errors=True) as directory:
+        if host in providers.NAMES:
+            result = providers.invoke(host, path, model, directory, prompt)
+        elif host == "codex":
+            result = (_codex_with_usage(path, model, directory, prompt) if _codex is _DEFAULT_CODEX
+                      else (_codex(path, model, directory, prompt), None))
+        elif host == "antigravity":
+            result = (_antigravity_with_usage(path, model, directory, prompt)
+                      if _antigravity is _DEFAULT_ANTIGRAVITY else
+                      (_antigravity(path, model, directory, prompt), None))
+        else:
+            raise ValueError("unsupported client")
+    if Path(directory).exists():
+        warnings.warn("Host still holds its temporary directory", ResourceWarning)
+    return result
+
+
+def _bound_responder(path, host, model, brief, *, acp=None):
+    """Internal factory for an installed host and a model verified in this invocation."""
     pending_usage: list[dict | None] = []
 
     def respond(packet):
@@ -473,18 +594,7 @@ def responder(project, host, model, brief):
             "\nShared task data:\n" + json.dumps(packet, ensure_ascii=False)
         )
         try:
-            # On Windows a host helper may hold the empty working directory
-            # briefly after the foreground process exits. Preserve the answer.
-            with tempfile.TemporaryDirectory(prefix="ledger-inference-", ignore_cleanup_errors=True) as directory:
-                if invoke is _DEFAULT_CODEX:
-                    raw, turn_usage = _codex_with_usage(path, model, directory, prompt)
-                elif invoke is _DEFAULT_ANTIGRAVITY:
-                    raw, turn_usage = _antigravity_with_usage(path, model, directory, prompt)
-                else:
-                    raw = invoke(path, model, directory, prompt)
-                    turn_usage = None
-            if Path(directory).exists():
-                warnings.warn("Host still holds its temporary directory", ResourceWarning)
+            raw, turn_usage = _invoke(path, host, model, prompt, acp=acp)
             parsed = json.loads(raw.strip().removeprefix('```json').removesuffix('```').strip())
             if (isinstance(parsed, dict) and set(parsed) == {"summary"}
                     and isinstance(parsed["summary"], str)):

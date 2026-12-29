@@ -1,17 +1,15 @@
-"""Choose a bounded character budget for optional project memory."""
+"""Ledger validation and restore instructions for the shared policy."""
+from . import ledger_context_v1 as core
 
 
-def memory_budget(body, question="", remaining_chars=None):
+def memory_budget(body, question="", remaining_chars=None, *, usage=None):
     if remaining_chars is not None and (type(remaining_chars) is not int or remaining_chars < 0):
         raise ValueError("remaining_chars must be a nonnegative integer")
-    length = len(question) + len(body.get("goal") or "")
-    count = len(body.get("files") or []) + len(body.get("acceptance") or [])
-    if length > 4000:
-        budget = 240
-    elif count >= 6 or length >= 600:
-        budget = 1200
-    elif count >= 3 or length >= 100:
-        budget = 600
-    else:
-        budget = 240
-    return budget if remaining_chars is None else min(budget, remaining_chars // 4)
+    used, size = (usage or {}).get("used"), (usage or {}).get("size")
+    if usage is not None and (type(used) is not int or type(size) is not int or not 0 <= used <= size or not size):
+        raise ValueError("context_usage requires 0 <= used <= size and size > 0")
+    return core.memory_budget(body, question, usage, remaining_chars)
+
+
+def compact_handoff(record, task, limit=600):
+    return core.compact_handoff(record, task, limit, reader="task_resume", options=", adaptive=false")

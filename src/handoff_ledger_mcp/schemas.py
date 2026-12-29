@@ -73,7 +73,13 @@ class TeamSubmitOutput(_ToolOutput):
     phase: str | None = Field(default=None, description="Team workflow phase after recording the turn.")
 
 
-class ProjectBriefOutput(_ToolOutput):
+class _SyncOutput(_ToolOutput):
+    sync: str | None = Field(default=None, description="full, delta or unchanged when previous is supplied.")
+    sync_receipt: dict[str, str] | None = Field(default=None, description="Pass as previous on the next matching read.")
+    removed: list[str] | None = Field(default=None, description="Drop these fields before merging a delta.")
+
+
+class ProjectBriefOutput(_SyncOutput):
     schema_version: int | None = Field(default=None, alias="schema", description="Brief payload schema version.")
     project: str | None = Field(default=None, description="Resolved local repository root path.")
     source: str | None = Field(default=None, description="Brief source filename (PROJECT_CONTEXT.md).")
@@ -122,7 +128,10 @@ class TaskHandoffOutput(_ToolOutput):
     revisions: list[dict[str, Any]] | None = Field(default=None, description="Up to 50 recent revision previews returned when history=true.")
 
 
-class TaskResumeOutput(_ToolOutput):
+class TaskResumeOutput(_SyncOutput):
+    summary_truncated: bool | None = Field(default=None, description="True when an excerpt replaces the complete summary. Repeat with adaptive=false for the full text.")
+    full_summary: str | None = Field(default=None, description="Exact tool request to read the complete summary.")
+    summary_original_chars: int | None = Field(default=None, description="Character count before adaptive selection.")
     task_id: str | None = Field(default=None, description="Resumed handoff topic or formal task ID.")
     mode: str | None = Field(default=None, description="Workflow mode: quick or strict.")
     state: str | None = Field(default=None, description="Formal task state, or handoff for Quick topics.")

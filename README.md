@@ -28,6 +28,32 @@
 
 <p align="center"><sub>约 10 秒。根据本地演示脚本的真实输出制作：两个 MCP 进程共用一个临时 Git 仓库，无需 AI 账号。</sub></p>
 
+## 快速上手（源码预览）
+
+在独立 Python 环境执行 `python -m pip install .`，用 `hl clients` 识别 Antigravity、Codex、Claude Code、Gemini CLI 和 OpenCode。先登录打算使用的客户端。
+
+```bash
+hl run "给周末露营列一份五项清单，再复核有没有遗漏"
+```
+
+这会使用模型额度。程序自动选模型，将目标和初稿交给下一端，最后显示复核结果。只传本轮文字，不用改客户端配置。只有一端时只作答一次。先看可识别的客户端用 `hl clients`。[查看用法和边界](README.zh-CN.md#快速接手源码预览)
+
+在可信 Git 项目里说清目标，程序会找相关源码和测试，先跑测试，再分批修改和复测。遇到明确的额度耗尽信号时，程序丢弃未完成的回复，从上次完整修改继续，直到测试通过或候选用尽。自动模式可向多个已安装客户端及其可见模型发送片段和共享记忆并消耗额度。可用 `--only` 或 `--fallback` 限定范围。可信项目可用 `hl code "目标" --yes --auto-resume` 在额度恢复后自动续做。[查看等待和取消方式](docs/peers.zh-CN.md#额度恢复后自动续做)。自动模式按需读取代码片段，包含当前未提交的修改。默认每轮给模型最多 48 KiB 源码和测试内容，可用 `--window-kib 24` 调小。
+
+用 `hl board --memory` 在本机查看和编辑长期记忆、短期记忆与文件夹记忆。按需带入的条目需单独勾选，`hl code` 加 `--no-memory` 可临时关闭记忆。
+
+```bash
+hl code "给 Cursor 增加 COLUMN 方法，Windows 转换也要支持，保留当前行"
+```
+
+程序会沿导入和失败堆栈补充相关依赖，并在识别出常规测试布局时加跑整套测试。加 `--dry-run` 预览文件、候选依赖、客户端和整套测试入口。默认先确认分享范围和每批差异，可信项目加 `--yes` 可免确认执行。[选择模型、限制范围和恢复](docs/peers.zh-CN.md#代码接手)。
+
+```console
+hl go "检查导出功能，补齐边界测试" --board
+```
+
+这条命令新建一轮手动协作。把页面上的读取请求粘贴给显示的 Codex 或 Antigravity 客户端。两个客户端须事先在同一项目中用各自的身份接入。每次带目标运行都会创建新任务。继续已有工作时直接运行 `hl go` 或 `hl board`。
+
 ## 为什么需要它
 
 在两个 AI 之间切换时，最容易丢的是三样东西：
@@ -131,7 +157,7 @@ args = ["handoff-ledger-mcp", "serve", "--agent", "codex"]
 | **Token 效率与证据复用** | 源码未变免重传回执（`held_excerpt_sha256`）、带显式过期标记（`evidence_recheck`）与多文件依赖的共享结论、超长上下文按需补读、任务级共享 Token 预算（`hl usage`） | `context_window` · `context_share` · `hl usage` |
 | **多端协作与后台运维** | 2–6 成员自由组队、独立 JSON 产物验证、可选用户级后台常驻（`hl service`）、跨设备离线交接包 | `hl team` · `hl team-verifier` · `hl service` · `hl offline` |
 
-0.5.0 提供 25 个 MCP 工具，定义见 [server.py](src/handoff_ledger_mcp/server.py)。
+0.6.0 普通连接先公布四个常用工具，再根据任务加载相关工具。具体权限由连接身份决定。详见[按需加载](docs/auto-session.md)，工具定义见 [server.py](src/handoff_ledger_mcp/server.py)。
 
 ## 交接时怎样发现摘要过时
 

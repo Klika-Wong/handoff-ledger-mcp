@@ -1,5 +1,47 @@
 # Changelog · 版本记录
 
+## Handoff Ledger MCP 0.6.0
+
+- 未刷新工具清单的连接可在下次启动时恢复最近请求的工具组。Reconnecting clients can discover requested tool groups even when they ignored a list change.
+
+- 普通 MCP 连接从四个常用工具开始，按任务加载其他能力。Lazy tool registration and dynamic discovery for standard MCP sessions.
+
+- [自动接手和共用上下文核心 / Automatic resume and shared context core](docs/auto-session.md) · 普通连接自动适配，无需手动配置
+
+- [自适应交接、记忆分层、受限恢复与项目用量 / Adaptive handoffs, memory, bounded recovery and metering](docs/adaptive-ledger.md)
+
+- [精简 MCP 工具与增量回执 / Lightweight profiles and conditional reads](docs/light-mcp.md) · project_brief 和 task_resume 支持 previous，默认行为保持不变。
+
+- `hl code --yes --auto-resume` 在额度恢复后从校验过的进度续做，支持查询、取消和唤醒等待任务。
+- Resume verified code checkpoints after quota recovery. Use `hl recovery` to inspect, cancel or revive waiting tasks.
+
+- 自动代码接手支持多客户端、多型号连续切换。生成中断时丢弃不完整回复，从上次校验过的进度继续。
+- Continue code work across multiple clients and models after confirmed quota failures. Reject partial replies and preserve the last verified checkpoint.
+
+- Antigravity 以普通文本提示第三方额度用尽时，核实对应模型组剩余额度为零后自动交接。
+- Verify Antigravity third-party quota notices against live usage before switching clients.
+
+- 按需读取代码片段，按校验值接续大文件。在本地看板管理长期、短期和文件夹记忆。
+- Read bounded source windows on demand and manage project, task and folder notes with `hl board --memory`.
+
+- `hl code` 可跟踪本地依赖和测试失败位置，自动扩大文件范围，跨客户端保留进度并复测。新增 `--relay`、`--suite`。
+- Expand code handoffs along tracked dependencies and failure traces. Keep the expanded scope and suite across client switches. Add `--relay` and `--suite`.
+
+- `hl code "目标"` 自动选择多份 Git 源码和测试，批量备份与复测，额度耗尽时从当前版本切换客户端。
+- Discover tracked sources and tests with `hl code "goal"`, verify batches locally and continue on another client after explicit quota exhaustion.
+
+- `hl run` 和 `hl code` 支持 Claude Code、Gemini CLI 和 OpenCode。代码模式支持核对差异、备份、逐轮测试和跨进程接手。
+- Add Claude Code, Gemini CLI and OpenCode adapters for `hl run` and `hl code`. Review edits, back up work, test each turn and resume a verified checkpoint in another process.
+
+- 新增 `hl clients` 本机识别和 `hl run "目标"`。已登录的 Codex 和 Antigravity CLI 可直接交接本轮文字，复用 Antigravity 会话。
+- Detect installed clients with `hl clients`. Use `hl run "goal"` for a text handoff with signed-in Codex and Antigravity CLIs, reusing the Antigravity session.
+
+- 新增 `hl go` 快速接手、单句创建手动协作、`hl board` 本地进度页及离线示例。普通 CLI 命令按需加载 MCP 服务端。
+- Add `hl go` for quick resumption or a manual team from one goal, plus a local `hl board` with an offline demo. Defer server imports until serving MCP.
+
+- 操作者可用 `hl memory supersede` 核对两个版本后替代旧记忆。历史保留，已替代记录退出有效召回。
+- Operators can supersede a reviewed memory entry after checking both versions. Superseded entries remain in history and leave active recall.
+
 ## Handoff Ledger MCP 0.5.0
 
 - 新增有证据结论复用协议层与离线示例（`#14`）：`context_share` 支持 `supporting_read_ids` 多文件依赖及方向话题；`context_plan` / `task_resume` 显式区分 `evidence` 与 `evidence_recheck`（含 `recheck_reason`、`applicable_revision`、`verification_status="agent_claim"`），文件哈希仅证明新鲜度，不授予审批或验收。

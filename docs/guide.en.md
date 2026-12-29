@@ -2,6 +2,14 @@
 
 # Client setup and review guide
 
+## Quick start (source preview)
+
+Use `hl run "goal"` for a draft and review with signed-in clients. Model quota applies. [Automatic handoff and limits](peers.en.md#one-command-handoff)
+
+Try `hl board --demo` offline. Each `hl go "goal" --board` starts a manual team for bound Codex and Antigravity clients (12 turns, 300,000 characters, 24 hours). No model launches.
+
+Use `hl go` to return or `hl go --topic TOPIC` to recheck a handoff. Review warnings first. `hl board` initializes local storage if needed. Keep its loopback URL private. Ctrl+C stops it.
+
 ## Choose a workflow
 
 - [Resume and append to a checkpoint](#independent-readers-and-concurrent-writers) to hand work between clients.
@@ -12,7 +20,7 @@ Install this checkout in a fresh virtual environment with `python -m pip install
 
 ## Independent roles in one harness
 
-With 0.5.0 installed, generate a separate config per worker from the same working tree.
+With 0.6.0 installed, generate a separate config per worker from the same working tree.
 
 For temporary workers, run `hl --project . serve --agent codex --isolated-instance` per process; private notes and context clear on normal exit (save shared progress with `task_handoff` first). Use `--instance` when private notes must survive restarts. A shared stdio connection has one identity and cannot separate subagents; host permissions still govern direct file access.
 
@@ -28,6 +36,20 @@ Give each worker only its own stdio connection and check `handoff_status` (same 
 - Operator direction takes precedence. Brief and resume include up to five active decisions/agreements, five pins and three keyword matches (each body <=400 chars; zero budget keeps decision IDs/titles; `see_pin` avoids duplicates). Use `memory_search(entry_id=...)` for full records, or `memory_search(decisions_only=true, limit=5, offset=0)` when `decisions_omitted > 0`.
 - Duplicate/conflict hints are advisory. `hl memory report` inspects counts and reads (nonempty does not prove adoption). Operators can export vetted entries with `hl memory export ENTRY_ID --pool public` (refuses overwrite; public pool under home, local under project, parent by project name) and reuse as candidates via `hl memory reuse entries/ENTRY_ID.json --pool public`, then review with `hl memory list --stage candidate` and `hl memory approve ENTRY_ID`.
 - Run `python examples/roles_demo.py` to test four concurrent workers offline.
+
+### Revise an active decision (source build)
+
+If a build command changes, propose a new entry with the same title and kind. Review and approve it first. Both versions may coexist until an operator deliberately supersedes the old one.
+
+1. Run `hl memory list --stage active`. Compare the scope, kind, title and body of both entries and note each `id` and `seq`.
+2. Substitute the reviewed IDs and sequence numbers below, old entry first.
+
+```console
+hl memory supersede OLD_ID NEW_ID --old-seq 12 --new-seq 18
+hl memory list --stage superseded
+```
+
+Both entries must be active in the same scope, with the same kind and title (ignoring case and extra whitespace) and different bodies. Review again if either version or its evidence changes. The old entry loses its pin and leaves active recall. Its original text and `superseded_by` link remain available in history. To reintroduce an earlier decision, propose and approve it again. Only the operator CLI exposes this action.
 
 ## Try it without an AI account
 

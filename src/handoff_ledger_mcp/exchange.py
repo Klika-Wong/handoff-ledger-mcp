@@ -419,7 +419,8 @@ class Exchange:
             elif proposal is not None or direction_revision is not None:
                 raise ConnectorError("requires a Quick Mode direction set by the operator")
             before = checkpoints.head(self.project)
-            receipt_obj = receipts.capture(self.project, self._storage_prefixes(), files)
+            receipt_obj = receipts.capture(self.project, self._storage_prefixes(), files,
+                                           code=bool(re.fullmatch(r"code-[a-f0-9]{16}", task_id)))
             after = checkpoints.head(self.project)
             checkpoints.stamp(receipt_obj, before, after, progress, checks)
             report = receipts.report(self.project, receipt_obj, recheck=False)
@@ -474,7 +475,8 @@ class Exchange:
             for r in rows
         ]
 
-    def record_memory_read(self, client: str | None, tool: str, hits: int = 0) -> None:
+    def record_memory_read(self, client: str | None, tool: str, hits: int = 0, *,
+                           baseline=None, response=None) -> None:
         with self.connect() as db:
             if client:
                 db.execute(
@@ -486,6 +488,9 @@ class Exchange:
             db.execute("""INSERT INTO memory_usage VALUES (?,1,?)
                 ON CONFLICT(tool) DO UPDATE SET calls=calls+1,hits=hits+excluded.hits""",
                        (tool, int(hits > 0)))
+            if baseline is not None and response is not None:
+                from .metrics import count_read
+                count_read(db, tool, baseline, response)
 
     def read_stats(self):
         with self.connect() as db:

@@ -430,10 +430,30 @@ def _parse_custom_verdict(returncode: int, raw: bytes) -> tuple[str, str]:
     return "verified", "ok"
 
 
+@contextmanager
+def _worker_directory():
+    directory = tempfile.TemporaryDirectory(prefix="hl-verifier-")
+    try:
+        yield directory.name
+    finally:
+        # Windows can briefly retain the child's working directory after wait().
+        # Retry sharing violations only. Persistent cleanup errors still fail closed.
+        for delay in (0.02, 0.05, 0.1, 0.2):
+            try:
+                directory.cleanup()
+                break
+            except PermissionError as exc:
+                if getattr(exc, "winerror", None) != 32:
+                    raise
+                time.sleep(delay)
+        else:
+            directory.cleanup()
+
+
 def _supervise(ex, row, data, until, cancel, *, spec=None, home=None):
     # The child receives only artifact bytes. The parent owns the snapshot and ledger writes.
     is_custom = spec is not None and not spec.get("builtin", True)
-    with tempfile.TemporaryDirectory(prefix="hl-verifier-") as scratch:
+    with _worker_directory() as scratch:
         artifact_path = Path(scratch) / "artifact.dat"
         with tempfile.TemporaryFile() as stream:
             if is_custom:

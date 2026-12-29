@@ -56,6 +56,10 @@ class MemoryFlowError(ValueError):
     """记忆流校验、授权或存储错误。"""
 
 
+def memory_topic(title):
+    return " ".join(title.casefold().split())
+
+
 # ---------------------------------------------------------------------------
 # 基础工具
 # ---------------------------------------------------------------------------
@@ -508,6 +512,19 @@ class MemoryFlow:
         }
         return self._consume_grant(token, targets, purpose=event_type)
 
+    @contextmanager
+    def temporary_grant(self, target):
+        """Do not leave an unused CLI authorization behind on a rejected write."""
+        token = self.issue_grant(target)["token"]
+        try:
+            yield token
+        finally:
+            with _writer_lock(self):
+                grants = self._load_grants()
+                if token in grants and not grants[token].get("used"):
+                    del grants[token]
+                    self._write_grants(grants)
+
     # -- 事件读写 ----------------------------------------------------------
 
     def _load_events(self):
@@ -598,6 +615,27 @@ class MemoryFlow:
             self._version_control_commit(f"event {event_type} {entry_id or ''}".strip())
         return event
 
+    def _check_replacement(self, entries, old, payload):
+        """Compare both reviewed versions under the writer lock, against live evidence."""
+        if set(payload) != {"superseded_by", "old_seq", "new_seq"}:
+            raise MemoryFlowError("supersede requires a replacement ID and both reviewed sequences")
+        replacement = payload["superseded_by"]
+        new = entries.get(replacement) if isinstance(replacement, str) else None
+        if new is None or new is old:
+            raise MemoryFlowError("select two distinct existing entries")
+        self.settings = self._load_settings()
+        now = self._now()
+        for row, seq in ((old, payload["old_seq"]), (new, payload["new_seq"])):
+            if type(seq) is not int or seq != row["seq"]:
+                raise MemoryFlowError("memory version changed; review both entries again")
+            if (row["stage"] != "active" or self._evidence_review_reason(row)
+                    or self._should_retention_discard(row, now)):
+                raise MemoryFlowError("both entries must be active with current evidence")
+        topic = memory_topic(old["title"])
+        if (old["scope"] != new["scope"] or old["kind"] != new["kind"] or not topic
+                or topic != memory_topic(new["title"]) or old["body"] == new["body"]):
+            raise MemoryFlowError("same scope, kind and topic but different bodies required")
+
     @_serialized
     def append_event(self, actor, event_type, kind, payload, *, entry_id=None,
                      evidence=None, fact_time="unknown", grant_token=None):
@@ -644,6 +682,16 @@ class MemoryFlow:
             kind = existing["kind"]
             if event_type in ("confirm", "reject") and existing["stage"] != "candidate":
                 raise MemoryFlowError("review requires a pending candidate")
+
+        if entries.get(entry_id, {}).get("stage") == "superseded":
+            if (event_type != "source" or set(payload) - {"agent_sources", "previous_import"}
+                    or evidence is not None or fact_time != "unknown"):
+                raise MemoryFlowError("superseded memory cannot be changed or restored")
+        if event_type == "supersede":
+            if evidence is not None or fact_time != "unknown":
+                raise MemoryFlowError("supersede cannot modify the old evidence")
+            self._check_replacement(entries, existing, payload)
+            payload = dict(payload, scope=existing["scope"])
 
         grant = None
         if event_type == "confirm" and kind in ("decision", "agreement"):
@@ -711,6 +759,15 @@ class MemoryFlow:
                 }
                 entries[entry_id] = entry
 
+            # Old clients may have appended late edits. Only retain source provenance.
+            if entry["stage"] == "superseded":
+                if event_type != "source":
+                    continue
+                for key in ("agent_sources", "previous_import"):
+                    if key in payload:
+                        entry["payload"][key] = payload[key]
+                entry["seq"], entry["updated_at"] = event["seq"], ts
+                continue
             for key, value in payload.items():
                 if isinstance(key, str) and key.startswith("_"):
                     continue
@@ -735,6 +792,7 @@ class MemoryFlow:
             elif event_type == "verify":
                 entry["verify_count"] += 1
             elif event_type == "supersede":
+                entry["pinned"] = False
                 replacement = (payload.get("superseded_by")
                                or payload.get("replacement_id")
                                or payload.get("new_entry_id"))
@@ -897,7 +955,8 @@ class MemoryFlow:
         reference = self._now() if reference_now is None else _parse_dt(reference_now)
         self.settings = self._load_settings()
         _unlinked(self.events_dir)
-        stamp = [self.settings["retention_days"]]
+        # Older cached projections may contain revived superseded entries.
+        stamp = ["terminal-supersede-v1", self.settings["retention_days"]]
         for path in sorted(self.events_dir.glob("*.jsonl")):
             _unlinked(path)
             stat = path.stat()
@@ -960,13 +1019,25 @@ class MemoryFlow:
                 yield [self._row_to_entry(row) for row in rows]
 
     @_serialized
-    def indexed_entries(self, pinned=False):
+    def indexed_entries(self, pinned=False, *, scopes=None, active_only=False):
         report = self._index()
         with closing(sqlite3.connect(self.index_path)) as db:
             db.row_factory = sqlite3.Row
-            sql = ("SELECT * FROM entries WHERE pinned=1 AND stage='active' AND scope='project' ORDER BY seq DESC"
-                   if pinned else "SELECT * FROM entries ORDER BY last_active_at DESC,seq DESC")
-            return report, [self._row_to_entry(row) for row in db.execute(sql)]
+            filters, params = [], ()
+            if pinned:
+                filters.append("pinned=1 AND stage='active' AND scope='project'")
+            if active_only:
+                filters.append("stage='active'")
+            if scopes is not None:
+                params = tuple(scopes)
+                if not params:
+                    return report, []
+                filters.append("scope IN (" + ",".join("?" for _ in params) + ")")
+            sql = "SELECT * FROM entries"
+            if filters:
+                sql += " WHERE " + " AND ".join(filters)
+            sql += " ORDER BY seq DESC" if pinned else " ORDER BY last_active_at DESC,seq DESC"
+            return report, [self._row_to_entry(row) for row in db.execute(sql, params)]
 
     @_serialized
     def indexed_kind(self, entry_id):

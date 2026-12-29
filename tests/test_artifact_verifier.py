@@ -18,6 +18,29 @@ from handoff_ledger_mcp.server import build_server
 from handoff_ledger_mcp.team_protocol import other
 
 
+class WorkerDirectoryCleanup(unittest.TestCase):
+    def test_transient_sharing_violation_preserves_result(self):
+        busy = PermissionError()
+        busy.winerror = 32
+        with patch.object(verifier.tempfile, "TemporaryDirectory") as directory, patch.object(verifier.time, "sleep"):
+            cleanup = directory.return_value.cleanup
+            cleanup.side_effect = [busy, None]
+            with verifier._worker_directory() as scratch:
+                self.assertEqual(scratch, directory.return_value.name)
+            self.assertEqual(cleanup.call_count, 2)
+
+    def test_other_or_persistent_errors_propagate(self):
+        for code, attempts in [(5, 1), (32, 5)]:
+            error = PermissionError()
+            error.winerror = code
+            with patch.object(verifier.tempfile, "TemporaryDirectory") as directory, patch.object(verifier.time, "sleep"):
+                cleanup = directory.return_value.cleanup
+                cleanup.side_effect = error
+                with self.assertRaises(PermissionError), verifier._worker_directory():
+                    pass
+                self.assertEqual(cleanup.call_count, attempts)
+
+
 class ArtifactVerification(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

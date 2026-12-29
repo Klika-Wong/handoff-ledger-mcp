@@ -2,11 +2,8 @@
 from collections import Counter, defaultdict
 import re
 
+from .memory_flow import memory_topic as _topic
 from .memory_import import clip_entries
-
-
-def _topic(title):
-    return " ".join(title.casefold().split())
 
 
 def _terms(text):
@@ -16,12 +13,15 @@ def _terms(text):
     return words
 
 
-def _groups(rows):
+def _groups(rows, *, separate_scopes=False):
     topics = defaultdict(set)
     seen = set()
     unique = []
     for row in rows:
-        key = (_topic(row["title"]), row["body"], row["kind"])
+        topic = _topic(row["title"])
+        if separate_scopes:
+            topic = (row["scope"], topic)
+        key = (topic, row["body"], row["kind"])
         topics[key[0]].add(key[1])
         if key not in seen:
             unique.append(row)
@@ -39,16 +39,21 @@ def proposal_hints(memory, title, body, kind, scope="project"):
                 possible_conflicts=[r["id"] for r in same if r["body"] != body][:5])
 
 
-def active_rows(memory, task_id=None):
-    _, rows = memory.indexed_entries()
+def active_rows(memory, task_id=None, *, rows=None):
     scopes = {"project"} if task_id is None else {"project", "task:" + task_id}
+    if rows is None:
+        _, rows = memory.indexed_entries(scopes=scopes, active_only=True)
     return sorted((r for r in rows if r["scope"] in scopes and r["stage"] == "active"),
                   key=lambda r: (r["pinned"], r["seq"]), reverse=True)
 
 
-def recall(memory, budget, question="", task_id=None):
+def recall(memory, budget, question="", task_id=None, *, snapshot=None):
     """Use one consistent projection. Keep legacy pins and bound every extra section."""
-    rows = active_rows(memory, task_id) if any(memory.events_dir.glob("*.jsonl")) else []
+    rows = (active_rows(memory, task_id, rows=snapshot)
+            if snapshot is not None or any(memory.events_dir.glob("*.jsonl")) else [])
+    # Board preferences marked local-only must not appear in automatic model context.
+    rows = [r for r in rows if not r.get("payload", {}).get("operator_note")
+            or r["payload"].get("use_for_code") is True]
     unique, conflicts = _groups(rows)
     terms = _terms(question[:4096])
 

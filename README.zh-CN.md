@@ -2,6 +2,14 @@
 
 # 客户端接入与验收手册
 
+## 快速接手（源码预览）
+
+用 `hl run "目标"` 让已登录的客户端起草、复核，消耗模型额度。[自动接手与限制](docs/peers.zh-CN.md#一句话接手)
+
+运行 `hl board --demo` 看离线示例。`hl go "目标" --board` 新建手动协作，沿用 Codex 和 Antigravity 绑定，不自动调用模型。上限 12 次提交、30 万字符、24 小时。
+
+接着做用 `hl go`，指定交接用 `hl go --topic TOPIC`。先核对警告。用 `hl board` 看实时进度，首次打开会初始化账本。链接请保密，按 Ctrl+C 停止。
+
 ## 选择协作方式
 
 | 需要完成的事 | 入口 | 是否由账本启动模型 |
@@ -37,6 +45,20 @@ hl --project . config --installed --format codex --agent codex --instance review
 - 合并显示重复内容不会改写原始事件。同标题不同正文会提示核对，可能只是正常修订。候选提案可通过增量事件看见，未确认前不自动带入。记忆不能授权执行，也不能取代人工决策或独立验收。
 - 维护者可运行 `hl memory report` 查状态、重复数、可能冲突和读取统计。nonempty 表示有结果，无法证明模型采纳了内容。检查脱敏后，运行 `hl memory export ENTRY_ID --pool public`，再到另一个项目运行 `hl memory reuse entries/ENTRY_ID.json --pool public`。使用导出命令实际返回的相对路径。导出拒绝覆盖，同机 public 池位于本地 home。local 池位于项目下，parent 按父目录和项目名分区。复用只创建候选，由维护者查看 `hl memory list --stage candidate` 后分别决定是否 `hl memory approve ENTRY_ID`。
 - 在已安装本版本的源码目录运行 `python examples/roles_demo.py`，可用临时数据复测四角色并发，不访问模型服务。
+
+### 更新已生效的决定（源码版）
+
+例如，团队把构建命令从 `npm run build` 改成了 `npm run build:desktop`。先用原来的标题和类型提交新记忆，审阅后确认。两条记录同名时，系统会提示可能冲突。由操作者判断是并存还是替代。
+
+1. 运行 `hl memory list --stage active`，对照两条的 `scope`、`kind`、标题、正文及各自的 `id` 和 `seq`。
+2. 确认新决定取代旧决定后，运行以下命令。将示例中的 ID 和序号换成刚才核对的实际值，旧版在前。
+
+```console
+hl memory supersede OLD_ID NEW_ID --old-seq 12 --new-seq 18
+hl memory list --stage superseded
+```
+
+两条记录都必须有效，范围和类型一致，标题在忽略大小写和多余空白后相同，正文不同。任一版本或证据变化时请重新核对。旧记录会解除置顶，退出后续有效召回，保留原文和指向新版的 `superseded_by`。若要改回原决定，请重新提议并确认。此操作仅供操作者在命令行使用。
 
 ## 不用 AI 账号，先跑一次演示
 

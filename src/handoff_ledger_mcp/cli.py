@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import nullcontext
 import json
 from pathlib import Path
 import sqlite3
@@ -18,8 +19,8 @@ from .memory_flow import MemoryFlow, MemoryFlowError
 from .memory_import import discover, import_selected
 from .pool_import import export_to_pool, import_to_project
 from .recall import active_rows, report as memory_report
-from .server import serve
 
+DEFAULT_TEAM_MODELS = {"codex": "gpt-6-astra", "antigravity": "gemini-4-neon-high"}
 STARTER_PROJECT_CONTEXT = """# Project Context
 
 Brief summary of this repository's purpose, architecture, and hard constraints.
@@ -48,6 +49,7 @@ def _config_snippet(
     instance: str | None = None,
     archive_task: str | None = None,
     isolated_instance: bool = False,
+    profile: str | None = None,
 ) -> dict | str:
     binding(agent, instance, archive_task)
     command = sys.executable if installed else "uvx"
@@ -61,6 +63,12 @@ def _config_snippet(
     if home:
         args += ["--home", home]
     args += ["serve", "--agent", agent]
+    if codex_batch:
+        if profile not in (None, "full"):
+            raise ConnectorError("--codex-batch requires task proposals")
+        profile = "full"
+    if profile is not None:
+        args += ["--profile", profile]
     if instance:
         args += ["--instance", instance]
     if isolated_instance:
@@ -340,6 +348,52 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub = parser.add_subparsers(dest="command", required=True)
 
+    sub.add_parser("clients", help="Detect local clients without starting them or opening a ledger")
+    live = sub.add_parser("run", help="Send one text goal to installed model CLIs (uses quota)")
+    live.add_argument("goal", help="Text only. No project files or previous topics are sent.")
+    live.add_argument("--from", dest="first", metavar="HOST[:MODEL]", help="Choose the drafting host")
+    live.add_argument("--to", dest="second", metavar="HOST[:MODEL]", help="Require a specific reviewer")
+    live.add_argument("--only", metavar="HOST[:MODEL]", help="Use exactly one client")
+    live.add_argument("--dry-run", action="store_true", help="Preview the route without inference or writes")
+    live.add_argument("--json", action="store_true", help="Print the result and per-stage timings as JSON")
+
+    code = sub.add_parser("code", help="Find related Git files, edit them together and run local tests")
+    code.add_argument("goal", help="Goal or new instructions for the unfinished change")
+    code.add_argument("--file", action="append", help="Pin a source path (repeatable). Omit both lists for discovery.")
+    code.add_argument("--test", action="append", help="Pin a unittest or Node test (repeatable)")
+    code.add_argument("--take-over", metavar="TOPIC", help="Continue a verified code checkpoint")
+    code.add_argument("--window-kib", type=int, choices=range(8, 97), default=48, metavar="8..96",
+                      help="Source and test excerpt budget per request (default 48 KiB)")
+    code.add_argument("--no-memory", action="store_true", help="Do not include operator-shared notes")
+    code.add_argument("--relay", action="store_true",
+                      help="Hand off after one source layer if tests still fail")
+    code.add_argument("--suite", choices=("unittest", "node"),
+                      help="Also require unittest discovery under tests/ or node --test")
+    code.add_argument("--from", dest="first", metavar="HOST[:MODEL]")
+    code.add_argument("--to", dest="second", metavar="HOST[:MODEL]")
+    code.add_argument("--only", metavar="HOST[:MODEL]", help="Run one client, saving the checkpoint")
+    code.add_argument("--fallback", action="append", default=[], metavar="HOST[:MODEL]",
+                      help="Limit the route to named alternatives, including other models of a host (automatic mode)")
+    code.add_argument("--auto-resume", action="store_true",
+                      help="With --yes, wait in the background for exhausted models and resume the checked task")
+    code.add_argument("--retry-preflight", action="store_true",
+                      help="With --auto-resume also retry clients unavailable before sending data")
+    recovery = sub.add_parser("recovery", help="Manage local automatic quota recovery for this project")
+    recovery.add_argument("action", choices=("list", "status", "cancel", "restart", "revive"))
+    recovery.add_argument("topic", nargs="?")
+    code.add_argument("--yes", action="store_true", help="Apply and execute without diff review. Trusted projects only.")
+    code.add_argument("--dry-run", action="store_true", help="Check paths and route only, no model requests or edits")
+
+    go = sub.add_parser("go", help="See the next step, or start a manual team from one goal")
+    go.add_argument("goal", nargs="?", help="Create a manual Codex + Antigravity run. No host launch.")
+    view = go.add_mutually_exclusive_group()
+    view.add_argument("--topic", help="Recheck one handoff or formal task instead")
+    view.add_argument("--board", action="store_true", help="Open the project board immediately")
+    board = sub.add_parser("board", help="Open a local progress board. Ctrl+C stops it.")
+    board.add_argument("--demo", action="store_true", help="Try sample data without opening a ledger")
+    board.add_argument("--memory", action="store_true", help="Enable the local operator memory editor")
+    board.add_argument("--no-open", action="store_true", help="Print the local URL without opening it")
+
     from .offline_exchange import add_parser
     add_parser(sub)
 
@@ -475,6 +529,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_config.add_argument("--agent", help="Agent identifier (defaults to the client format; generic keeps claude-code)")
     for command in (p_config, p_serve):
+        # Parse existing deployments without presenting a mode picker.
+        command.add_argument("--profile", choices=("full", "handoff", "observe", "auto"),
+                             help=argparse.SUPPRESS)
         identity = command.add_mutually_exclusive_group()
         identity.add_argument("--instance", help="Stable per-agent role for private notes and independent feed cursors")
         identity.add_argument("--isolated-instance", action="store_true",
@@ -596,6 +653,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_mem_reject.add_argument("--reason", default="rejected by maintainer")
     p_mem_reject.add_argument("--actor", default="maintainer")
 
+    replace = mem_sub.add_parser("supersede", help="Retire an active entry in favor of another reviewed version")
+    replace.add_argument("old_id")
+    replace.add_argument("new_id")
+    replace.add_argument("--old-seq", type=int, required=True, help="Old seq from memory list --stage active")
+    replace.add_argument("--new-seq", type=int, required=True, help="Replacement seq from the same review")
+    replace.add_argument("--actor", default="maintainer")
+
     p_mem_pin = mem_sub.add_parser("pin", help="Pin an active memory entry so it appears in project_brief")
     p_mem_pin.add_argument("entry_id")
     p_mem_pin.add_argument("--actor", default="maintainer")
@@ -605,6 +669,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_mem_unpin.add_argument("--actor", default="maintainer")
 
     return parser
+
+
+def serve(*args, **kwargs):
+    """Keep the CLI entry point available without loading the SDK for local commands."""
+    from .server import serve as start_server
+    return start_server(*args, **kwargs)
 
 
 def mcp_main() -> int:
@@ -618,6 +688,22 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "serve" and args.isolated_instance and not args.agent:
         parser.error("--isolated-instance requires --agent")
     try:
+        if args.command == "recovery":
+            from .recovery import control
+            return control(args.project, args.action, args.topic)
+        if args.command == "code":
+            if args.retry_preflight and not args.auto_resume:
+                raise ValueError("--retry-preflight requires --auto-resume")
+            from .coding import command
+            return command(args)
+        if args.command in ("clients", "run"):
+            from . import instant
+            return instant.command(args)
+
+        if args.command == "board" and args.demo:
+            from .board import launch
+            return launch(None, open_browser=not args.no_open)
+
         if args.command == "doctor":
             from .doctor import diagnose
 
@@ -644,6 +730,7 @@ def main(argv: list[str] | None = None) -> int:
                 codex_batch=args.codex_batch,
                 instance=args.instance,
                 isolated_instance=args.isolated_instance,
+                profile=args.profile,
                 archive_task=args.archive_task,
             )
             if isinstance(snippet, str):
@@ -710,6 +797,16 @@ def main(argv: list[str] | None = None) -> int:
             exchange_dir=args.exchange_dir,
             memory_dir=args.memory_dir,
         )
+        if args.command == "board":
+            from .board import launch
+            return launch(exchange, open_browser=not args.no_open, memory=args.memory)
+        if args.command == "go":
+            from .quick import guide
+            print(guide(exchange, args.goal, args.topic, DEFAULT_TEAM_MODELS), flush=True)
+            if args.board:
+                from .board import launch
+                return launch(exchange, open_browser=True)
+            return 0
         if args.command == "offline":
             from .offline_exchange import run
             run(exchange, args, sys.stdin, sys.stdout)
@@ -717,13 +814,14 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "serve":
             if args.team_peer is not None and (args.isolated_instance or args.instance):
                 raise ValueError("team-peer does not use instance partitions")
+            options = {"profile": args.profile} if args.profile is not None else {}
             if args.isolated_instance:
                 with TemporaryDirectory(prefix="ledger-worker-") as private_home:
-                    serve(exchange, client=args.agent, home=args.home,
+                    serve(exchange, client=args.agent, home=args.home, **options,
                           instance="worker-" + uuid4().hex, archive_task=args.archive_task,
                           private_home=private_home)
             else:
-                serve(exchange, client=args.agent, home=args.home,
+                serve(exchange, client=args.agent, home=args.home, **options,
                       instance=args.instance, archive_task=args.archive_task, team_peer=args.team_peer)
             return 0
 
@@ -795,8 +893,8 @@ def main(argv: list[str] | None = None) -> int:
                     raise ValueError("--roster cannot be combined with legacy model flags")
                 roster = team.roster_config(json.loads(Path(args.roster).read_text(encoding="utf-8-sig")))
             models = None if roster else dict(
-                codex="gpt-6-astra" if args.codex_model is None else args.codex_model,
-                antigravity="gemini-4-neon-high" if args.antigravity_model is None else args.antigravity_model)
+                codex=DEFAULT_TEAM_MODELS["codex"] if args.codex_model is None else args.codex_model,
+                antigravity=DEFAULT_TEAM_MODELS["antigravity"] if args.antigravity_model is None else args.antigravity_model)
             if args.manual and args.resume:
                 raise ValueError("manual teams continue via MCP")
             inputs = (args.goal, args.calls, args.chars, models)
@@ -1009,6 +1107,20 @@ def main(argv: list[str] | None = None) -> int:
                 result = mf.query(stage=args.stage, q=args.query, limit=args.limit)
             elif args.memory_command == "approve":
                 result = _approve_memory_entry(mf, args.entry_id, actor=args.actor)
+            elif args.memory_command == "supersede":
+                old = mf.get_entry(args.old_id)
+                if old is None:
+                    raise MemoryFlowError(f"unknown entry_id: {args.old_id}")
+                authorization = (mf.temporary_grant(f"supersede:{args.old_id}")
+                                 if old["kind"] in ("decision", "agreement") else nullcontext())
+                with authorization as grant:
+                    event = mf.append_event(
+                        args.actor, "supersede", old["kind"],
+                        dict(superseded_by=args.new_id, old_seq=args.old_seq, new_seq=args.new_seq),
+                        entry_id=args.old_id, grant_token=grant,
+                    )
+                result = dict(entry_id=args.old_id, superseded_by=args.new_id,
+                              stage="superseded", seq=event["seq"])
             elif args.memory_command == "reject":
                 entry = mf.get_entry(args.entry_id)
                 if entry is None:

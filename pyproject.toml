@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "handoff-ledger-mcp"
-version = "0.5.0"
+version = "0.6.0"
 description = "Local MCP server for cross-agent handoffs, operator-defined scope, versioned checkpoints and SHA-256 file verification."
 readme = "README.en.md"
 license = { text = "MIT" }
@@ -65,6 +65,10 @@ include = [
   "/README.zh-CN.md",
   "/README.en.md",
   "/docs/guide.en.md",
+  "/docs/light-mcp.md",
+  "/docs/adaptive-ledger.md",
+  "/docs/auto-session.md",
+  "/tools/check_context_core.py",
   "/docs/team.zh-CN.md",
   "/docs/team-roster.en.md",
   "/docs/verifiers.md",

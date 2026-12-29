@@ -1,0 +1,379 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Handoff Ledger</title>
+<style>
+*{box-sizing:border-box}
+:root{font:15px/1.55 system-ui,"Microsoft YaHei",sans-serif;color:#1b302d;background:#f5f6f2;--muted:#566964;--green:#09664c;--line:#dbe2db}
+body,h1,h2,p{margin:0}
+header,.bar,.line,.foot{display:flex;align-items:center;justify-content:space-between;gap:16px}
+header{background:#123b34;color:white;padding:16px max(5vw,22px)}
+strong{font-size:19px;letter-spacing:-.4px}
+strong:before{content:"";display:inline-block;vertical-align:-3px;width:14px;height:18px;border-left:5px solid #98e0b1;border-bottom:5px solid #98e0b1;margin-right:12px}
+button{font:inherit;cursor:pointer;color:inherit;background:white;border:1px solid var(--line);padding:7px 14px;border-radius:6px}
+button:hover{background:#edf5ef}
+button:focus-visible{outline:3px solid #ba6d0c;outline-offset:3px}
+header button{background:none;border-color:#719289;font-size:13px}
+header button:hover{background:#245247}
+main{max-width:1180px;margin:0 auto;padding:36px 32px}
+h1{font-size:29px;letter-spacing:-.8px;overflow-wrap:anywhere}
+h2{font-size:25px;line-height:1.4;letter-spacing:-.5px;margin:12px 0 26px}
+.small,small,.foot{color:var(--muted);font-size:13px}
+#connection{font-weight:600;color:var(--green);background:#e0efe6;padding:5px 12px;border-radius:5px;white-space:nowrap}
+#connection[data-mode=demo],#connection[data-mode=error]{color:#805015;background:#ffebc5}
+.layout{display:grid;grid-template-columns:32% minmax(0,1fr);margin:24px 0 15px;border:1px solid var(--line);border-radius:8px;background:white;min-height:490px}
+aside{border-right:1px solid var(--line);padding:18px 14px;max-height:690px;overflow:auto}
+aside h3,.label{font-size:13px;letter-spacing:.3px;color:var(--muted);margin:12px 10px 9px}
+.item{width:100%;display:block;text-align:left;border:1px solid transparent;padding:14px 12px;overflow-wrap:anywhere;margin-bottom:4px}
+.item[aria-pressed=true]{background:#e9f4ec;color:#104f3d;border-color:#b4d5c0}
+.item b{font-size:15px;display:block;margin-bottom:5px}
+.item small{display:block}
+article{min-width:0;padding:32px 36px;overflow-wrap:anywhere}
+.label{margin:0 0 8px;font-weight:600}
+.tag{font:13px ui-monospace,Consolas,monospace;color:var(--green);font-weight:600}
+.steps{display:flex;margin:16px 0 32px;padding:0;list-style:none}
+.steps li{flex:1;position:relative;color:var(--muted);font-size:13px;padding-top:26px}
+.steps li:before{content:"";width:12px;height:12px;border-radius:50%;box-shadow:0 0 0 2px #cdd8d2;position:absolute;top:4px;left:3px;background:white;z-index:1}
+.steps li:not(:last-child):after{content:"";height:2px;width:100%;background:#dae2dc;position:absolute;top:9px;left:7px}
+.steps .done:after{background:var(--green)!important}
+.steps .done:before,.steps .now:before{box-shadow:0 0 0 2px var(--green);background:var(--green)}
+.steps .now:before{box-shadow:0 0 0 2px white,0 0 0 4px var(--green)}
+.steps .now{color:var(--green);font-weight:700}
+.next{background:#f1f6f1;padding:20px;border-left:3px solid var(--green);margin-bottom:26px}
+.next b{font-size:18px;display:block;margin-bottom:6px}
+code{display:block;white-space:pre-wrap;overflow-wrap:anywhere;color:#184e40;font:14px/1.65 ui-monospace,Consolas,monospace;margin:14px 0}
+.primary{background:var(--green);color:white;border-color:var(--green);font-weight:600}
+.primary:hover{background:#044633}
+.line{padding:10px 0;border-bottom:1px solid var(--line);font-size:14px;flex-wrap:wrap}
+.line:last-child{border:0}
+.log{margin-top:20px}
+progress{display:block;width:100%;height:9px;margin:12px 0;accent-color:var(--green)}
+p{color:#455f58}
+.foot{flex-wrap:wrap}
+[hidden]{display:none!important}
+@media(max-width:740px){main{padding:22px 14px}.layout{display:block}aside{max-height:220px;border-right:0;border-bottom:1px solid var(--line)}article{padding:24px 18px}.bar{flex-wrap:wrap}h1,h2{font-size:22px}.steps li{font-size:12px}.item{padding:8px 10px}}
+nav{display:flex;gap:26px;align-items:center;border-bottom:1px solid var(--line);margin:18px 0 22px;flex-wrap:wrap}
+nav button{border:0;border-bottom:3px solid transparent;border-radius:0;padding:10px 2px;background:none;color:var(--muted);font-weight:600}
+nav button[aria-pressed=true]{border-color:var(--green);color:var(--green)}
+#memIntro{margin-bottom:15px}
+#memIntro h2{margin:0 0 4px;font-size:21px}
+#memPanel .layout{margin-top:17px;min-height:430px}
+#memPanel article{padding:23px 28px}
+#memPanel h2{font-size:21px;margin:0 0 14px}
+#memPanel input:not([type=checkbox]),#memPanel textarea,#memPanel select{font:inherit;border:1px solid #aebdb6;border-radius:5px;padding:9px 11px;width:100%;color:inherit;background:white;box-sizing:border-box}
+#memPanel textarea{resize:vertical;min-height:122px}
+#memPanel label{display:block;font-weight:600;margin:10px 0 5px;font-size:14px}
+#memPanel :focus-visible{outline:3px solid #ab650e;outline-offset:2px}
+#memPanel input[type=checkbox]{accent-color:#09664c;width:17px;height:17px;vertical-align:middle;margin:0 8px 2px 0}
+#memPanel aside{background:#fafbf8;border-radius:7px 0 0 7px;padding:15px}
+#memPanel .item{background:none}
+#memPanel .item[aria-pressed=true]{background:#e0f1e6}
+#memPanel .item:hover{background:#ecf3ec}
+#memPanel button:disabled{opacity:.58;cursor:default}
+#memPanel .bar{flex-wrap:wrap}
+#memPanel .notefoot{margin-top:16px}
+#memPanel .recent{margin:16px 0 6px;padding:14px 18px;background:#e9f1e8;border-left:3px solid #628974;overflow-wrap:anywhere}
+#memPanel .message{color:#086246;font-size:14px}
+#memPanel .bad{color:#9b3d1f}
+#memPanel .empty{padding:12px 8px;font-size:14px}
+@media(max-width:740px){nav{gap:12px}#memPanel article{padding:18px}#memPanel aside{max-height:246px}}
+#usage{border-block:1px solid var(--line);margin-top:22px;padding:15px 0}
+#usage h2{font-size:16px;margin:0 0 10px;letter-spacing:0}
+#usage .ledgerStats{display:flex;gap:12px 32px;flex-wrap:wrap;justify-content:space-between}
+#usage b{display:block;font-size:19px;font-variant-numeric:tabular-nums;color:#104f3d}
+#usage .over{color:#805015}
+#usage p{margin-top:11px;max-width:100%;overflow-wrap:anywhere}
+</style>
+<header><strong>Handoff Ledger</strong><button id="language"></button></header>
+<main>
+<div class="bar"><h1 id="project">Handoff Ledger</h1><span id="connection" role="status">…</span></div>
+<nav id="tabs" aria-label="Handoff Ledger"></nav>
+<section id="memPanel" hidden></section>
+<section id="tasksPanel">
+<section id="usage" hidden aria-labelledby="usageTitle"></section>
+<div class="layout"><aside id="list"></aside><article id="detail"></article></div>
+<div class="foot"><span id="notice"></span><button id="refresh"></button></div>
+</section>
+</main>
+<script>
+const el=id=>document.getElementById(id);
+let zh=navigator.language.toLowerCase().startsWith('zh');
+const t=(en,cn)=>zh?cn:en;
+const key=location.hash.slice(1);
+let data,selected='',loading=false,disconnected=false;
+const sample=()=>({project:t('Order reports','订单报表'),demo:true,rows:[
+ {kind:'team',id:'demo-report',title:t('Review the weekly export','复核每周报表导出'),state:'review',revision:4,manual:false,pending:['antigravity'],
+ budget:{state:'active',token_spent:28400,token_reserved:1200,token_limit:50000,used:5,calls:12},
+ turns:[{phase:'propose',actor:'codex',status:'done'},{phase:'negotiate',actor:'antigravity',status:'done'},{phase:'build',actor:'codex',status:'done'},{phase:'build',actor:'antigravity',status:'done'},{phase:'review',actor:'codex',status:'done'}]},
+ {kind:'team',id:'demo-filter',title:t('Plan a date filter','设计日期筛选'),state:'propose',manual:true,revision:1,pending:['codex'],turns:[],budget:{state:'active'}},
+ {kind:'handoff',id:'csv-export',title:t('Check the CSV headers','检查 CSV 表头'),state:'handoff',author:'codex',revision:3},
+ {kind:'task',id:'demo-review',title:t('Validate totals','核对汇总金额'),state:'review'}]});
+const labels=()=>({team:t('Teams','协作'),handoff:t('Handoffs','交接'),task:t('Formal tasks','正式任务'),
+ propose:t('Plan','提案'),negotiate:t('Agree','分工'),claim:t('Claim','认领'),settle:t('Align','协商'),
+ build:t('Build','执行'),review:t('Review','复核'),peer_reviewed:t('Peer reviewed','同伴已复核'),
+ needs_operator:t('Needs operator','等待人工处理'),draft:t('Draft','草稿'),queued:t('Queued','排队中'),
+ running:t('Running','执行中'),done:t('Done','完成'),blocked:t('Blocked','受阻'),accepted:t('Accepted','已验收'),
+ cancelled:t('Cancelled','已取消'),paused:t('Paused','暂停'),expired:t('Expired','已过期'),budget:t('Budget reached','达到预算'),
+ finished:t('Finished','已结束'),revoked:t('Revoked','已撤销'),uncertain:t('Unknown result','结果未知'),staged:t('Staged','已暂存')});
+const label=k=>labels()[k]||k;
+const actor=a=>({codex:'Codex',antigravity:'Antigravity'})[a]||a;
+const idOf=r=>r.kind+'|'+r.id;
+function add(root,tag,text,cls=''){
+ const node=document.createElement(tag);node.className=cls;
+ if(text!==undefined) node.textContent=text;
+ root.append(node);return node;
+}
+function line(root,left,right){
+ const div=add(root,'div',undefined,'line');add(div,'span',left);add(div,'b',right);
+}
+function copy(root,text,caption){
+ const code=add(root,'code',text);
+ const btn=add(root,'button',caption,'primary');
+ btn.onclick=async()=>{
+  try{await navigator.clipboard.writeText(text);btn.textContent=t('Copied','已复制')}
+  catch{const range=document.createRange();range.selectNodeContents(code);getSelection().removeAllRanges();getSelection().addRange(range);btn.textContent=t('Selected · copy manually','已选中，请手动复制')}
+  setTimeout(()=>btn.textContent=caption,2200);
+ };
+}
+function next(row){
+ if(row.kind==='handoff')return t('Recheck the handoff in your MCP client','在 MCP 客户端核对交接和文件变化');
+ if(row.kind==='task')return ({draft:t('Wait for operator approval','等待操作者批准'),queued:t('Check scope before claiming','认领前先核对范围'),running:t('Check with the current worker first','先与当前执行者核对进度'),review:t('Waiting for independent review','等待独立验收'),blocked:t('Ask the operator to review the blocker','请操作者检查阻塞原因'),accepted:t('Accepted by the operator','操作者已验收'),cancelled:t('Cancelled. Do not resume.','已取消，勿恢复执行。')})[row.state]||label(row.state);
+ if(row.state==='peer_reviewed')return t('Peer review complete. Operator acceptance is separate.','同伴已复核，仍需操作者验收。');
+ if(row.state==='needs_operator')return label(row.state);
+ if(row.budget.state!=='active')return label(row.budget.state);
+ if(row.pending.length)return t('Up next · ','下一步 · ')+row.pending.map(actor).join(' / ');
+ return t('Check the current turn before retrying','重试前先核对当前轮次');
+}
+function show(row){
+ const root=el('detail');root.replaceChildren();
+ if(!row){
+  add(root,'h2',t('Start with one goal','输入一句目标就能开始'));
+  add(root,'p',t('Run this in your project terminal. No model starts automatically.','在项目终端运行以下命令。不会自动调用模型。'));
+  copy(root,t('hl go "Review the changes and plan tests"','hl go "检查本次改动，给出测试计划"'),t('Copy example','复制示例'));return;
+ }
+ add(root,'span',label(row.kind)+'  /  '+label(row.state)+(row.revision?'  ·  R'+row.revision:''),'tag');
+ add(root,'h2',row.title);
+ if(row.kind==='team'){
+  const order=['propose','negotiate','build','review','peer_reviewed'];
+  const i=order.indexOf(['claim','settle'].includes(row.state)?'negotiate':row.state);
+  if(i>=0){
+   const steps=add(root,'ol',undefined,'steps');
+   order.forEach((s,j)=>{const li=add(steps,'li',label(s),j<i?'done':j===i?'now':'');if(i===j)li.setAttribute('aria-current','step')});
+  }
+ }
+ const box=add(root,'div',undefined,'next');add(box,'b',next(row));
+ if(row.kind==='team')add(box,'p',row.manual?t('Manual team · Read the turn in the bound client.','手动协作 · 在已接入的客户端读取分工。'):t('Automatic run · Check the ledger before retrying.','自动协作 · 重试前先核对账本。'));
+ if(row.author)add(box,'p',t('Last saved by ','上次保存者 · ')+actor(row.author));
+ if(!data.demo)copy(box,row.prompt,t('Copy MCP read request','复制 MCP 读取请求'));
+ else add(box,'small',t('Sample only · No live calls','示例数据 · 未调用真实模型'));
+ if(row.kind==='team'){
+  const b=row.budget;
+  if(!row.manual){
+   line(root,t('Calls used','已用调用次数'),b.used+' / '+b.calls);
+   if(b.token_limit!=null){
+    line(root,t('Tokens spent + reserved','Token 已用 + 预留'),[b.token_spent,b.token_reserved,b.token_limit].map(x=>Number(x).toLocaleString()).reduce((a,x,k)=>a+(k===1?' + ':' / ')+x));
+    const meter=add(root,'progress');meter.max=b.token_limit;meter.value=b.token_spent+b.token_reserved;meter.setAttribute('aria-label',t('Budget used and reserved','已用和预留预算'));
+    add(root,'small',t('Ledger usage may include estimates.','账本用量可能包含估算值。'));
+   }
+  }
+  if(row.turns.length){
+   const log=add(root,'div',undefined,'log');add(log,'div',t('Recent turns','最近轮次'),'label');
+   [...row.turns].reverse().forEach(x=>line(log,actor(x.actor)+'  /  '+label(x.phase),label(x.status)));
+  }
+ }
+}
+let active='tasks',memory=null,editItem=null,dirty=false,busy=false,offset=0,fetchID=0,started=false;
+const memNames=()=>({tasks:t('Tasks','任务进度'),long:t('Long-term','长期记忆'),short:t('Short-term','短期记忆'),folder:t('Folders','文件夹记忆')});
+function askLeave(){return !busy&&(!dirty||confirm(t('Discard unsaved edits?','放弃未保存的修改？')))}
+window.addEventListener('beforeunload',e=>{if(dirty){e.preventDefault();e.returnValue=''}});
+function nav(){
+ const bar=el('tabs');bar.replaceChildren();
+ for(const [id,name] of Object.entries(memNames())){
+  const btn=add(bar,'button',name);
+  btn.setAttribute('aria-pressed',String(id===active));
+  btn.onclick=()=>{if(active!==id&&askLeave()){active=id;dirty=false;offset=0;openTab()}};
+ }
+ const tasks=active==='tasks';el('tasksPanel').hidden=!tasks;el('memPanel').hidden=tasks;
+}
+async function openTab(wanted,success){
+ nav();const num=++fetchID,root=el('memPanel');root.replaceChildren();
+ if(active==='tasks'){refresh();return}
+ const intro=add(root,'div',undefined,'bar');intro.id='memIntro';
+ const explain=add(intro,'div');
+ add(explain,'h2',memNames()[active]);
+ add(explain,'p',({long:t('Project rules and preferences. Recalled for matching goals.','用于项目约定和长期偏好。目标或文件名匹配时才会带入。'),
+ short:t('Notes for a single handoff. Checkpoints keep progress automatically.','只用于指定交接。系统自动保留任务进度，补充说明随同一任务接续。'),
+ folder:t('Applies to files in a folder and its descendants.','只在读取该文件夹或子目录的文件时生效。')})[active]);
+ if(!data?.memory){
+  add(root,'p',t('This board is read-only. To manage notes locally, run','当前看板只读。在项目目录运行下方命令即可管理记忆。'));
+  add(root,'code','hl board --memory');return;
+ }
+ const wait=add(root,'p',t('Loading…','正在读取…'));
+ try{
+  const r=await fetch('/memory?layer='+active+'&offset='+offset,{headers:{'X-Board-Key':key},cache:'no-store'});
+  if(!r.ok)throw Error();
+  const next=await r.json();if(num!==fetchID)return;memory=next;wait.remove();
+ }catch{wait.textContent=t('Cannot load memory. Reopen the local board.','读取失败，请重新打开本机看板。');return}
+ const actions=add(intro,'div',undefined,'bar');
+ const setting=add(actions,'label');
+ const on=add(setting,'input');on.type='checkbox';on.checked=memory.enabled;
+ add(setting,'span',t('Use this layer','启用本类记忆'));
+ on.onchange=async()=>{
+  on.disabled=true;
+  try{
+   const resp=await fetch('/memory',{method:'POST',headers:{'Content-Type':'application/json','X-Board-Key':key},
+    body:JSON.stringify({layer:active,enabled:on.checked})});
+   if(!resp.ok)throw Error();
+   memory.enabled=on.checked;
+  }catch{on.checked=!on.checked;alert(t('Setting not saved','设置未保存'))}
+  finally{on.disabled=false}
+ };
+ const plus=add(actions,'button',t('New note','新建记忆'),'primary');
+ const split=add(root,'div',undefined,'layout'),left=add(split,'aside'),right=add(split,'article');
+ const title=add(left,'div',undefined,'bar');add(title,'b',t('Entries','记忆条目'));
+ add(title,'small',offset+1+'–'+(offset+memory.rows.length)).hidden=!memory.rows.length;
+ if(!memory.rows.length)add(left,'p',t('No active notes. Add your first note on the right.','暂无生效的记忆，可以直接在编辑区新建。'),'empty');
+ const renderForm=(it,message='')=>{
+  dirty=false;editItem=it;right.replaceChildren();
+  left.querySelectorAll('.item').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.id===it?.id)));
+  const locked=it&&!it.editable;
+  const head=add(right,'div',undefined,'bar');
+  add(head,'h2',locked?t('View note','查看记忆'):it?t('Edit note','编辑记忆'):t('New note','新建记忆'));
+  add(head,'small',it?'R'+it.seq:t('Local project','当前项目'));
+  function field(tag,label,id,value){
+   add(right,'label',label).htmlFor=id;const ctl=add(right,tag);ctl.id=id;ctl.value=value||'';ctl.disabled=!!locked;
+   ctl.oninput=()=>{dirty=true};return ctl;
+  }
+  let target;
+  if(active==='short'){
+   target=field('select',t('Task','关联任务'),'memTarget');
+   const ids=memory.tasks.map(task=>task.id);
+   if(it&&!ids.includes(it.target))ids.unshift(it.target);
+   for(const id of ids)add(target,'option',id).value=id;
+   if(it)target.value=it.target;
+   const checkpoint=add(right,'p',undefined,'small');
+   function progress(){
+    const row=memory.tasks.find(r=>r.id===target.value);
+    checkpoint.textContent=row?.progress?'R'+row.revision+' · '+row.progress:'';
+   }
+   target.onchange=progress;progress();
+   if(!ids.length)add(right,'p',t('Create a handoff first.','当前没有任务，先在本项目创建一次交接。'),'small');
+  }
+  if(active==='folder'){
+   target=field('input',t('Folder in this project','项目内的文件夹'),'memTarget',it?.target);
+   target.placeholder=t('Example: src/parser','例如 src/parser');
+  }
+  if(target&&it)target.disabled=true;
+  const subject=field('input',t('Title','标题'),'memTitle',it?.title);subject.maxLength=100;
+  subject.placeholder=({long:t('Coding conventions','例如 Python 代码规范'),folder:t('Module conventions','例如 解析器兼容要求'),short:t('Next step','例如 下轮先修哪一项')})[active];
+  const body=field('textarea',t('Note','记忆内容'),'memBody',it?.body);body.maxLength=2000;
+  body.placeholder=t('Add context for future work. Never enter credentials.','写下需要记住的规则或进度。请勿填写密钥等敏感信息。');
+  const label=add(right,'label'),share=add(label,'input');share.type='checkbox';share.checked=!!it?.share;
+  share.disabled=!!locked;share.onchange=()=>{dirty=true};
+  add(label,'span',t('Allow use in code handoffs','允许用于代码接手'));
+  add(right,'p',locked?t('Managed by the original review flow.','已有条目需通过原有记忆审核流程维护。'):
+    t('When matched, up to 500 characters can go to your selected clients.','匹配时最多向所选模型发送正文前 500 字。未勾选的条目不用于自动代码接手。'),'small');
+  const foot=add(right,'div',undefined,'bar notefoot'),msg=add(foot,'span',message,'message');msg.setAttribute('role','status');
+  if(!locked){
+   const save=add(foot,'button',t('Save note','保存记忆'),'primary');
+   save.disabled=active==='short'&&!target.value;
+   save.onclick=async()=>{
+    msg.className='message bad';
+    if(!subject.value.trim()||!body.value.trim()||(target&&!target.value.trim())){msg.textContent=t('Complete all fields.','请填写完整的范围、标题和内容。');return}
+    busy=true;save.disabled=true;
+    try{
+     const response=await fetch('/memory',{method:'POST',headers:{'X-Board-Key':key,'Content-Type':'application/json'},
+      body:JSON.stringify({id:it?.id,seq:it?.seq,title:subject.value,body:body.value,share:share.checked,layer:active,target:target?.value||''})});
+     if(!response.ok)throw Error();
+     const result=await response.json();dirty=false;offset=0;
+     await openTab(result.id,t('Saved locally','已保存到当前项目'));
+    }catch{msg.textContent=t('Save blocked. Check path, sensitive text or newer revisions.','未保存。请检查目录、敏感内容和版本冲突。')}
+    finally{busy=false;save.disabled=false}
+   };
+  }
+ };
+ plus.onclick=()=>{if(askLeave()){renderForm(null);(el('memTarget')||el('memTitle')).focus()}};
+ for(const item of memory.rows){
+  const btn=add(left,'button',undefined,'item');btn.dataset.id=item.id;
+  add(btn,'b',item.title);add(btn,'small',(item.target||t('Project','整个项目'))+' · '+(item.share?t('On demand','按需带入'):t('Excluded from code','未用于接手')));
+  btn.onclick=()=>{if(askLeave())renderForm(item)};
+ }
+ if(offset||memory.more){
+  const pager=add(left,'div',undefined,'bar');
+  for(const delta of [-30,30]){const b=add(pager,'button',delta<0?t('Previous','上一页'):t('Next','下一页'));
+   b.disabled=delta<0?!offset:!memory.more;b.onclick=()=>{if(askLeave()){offset+=delta;openTab()}}}
+ }
+ renderForm(memory.rows.find(r=>r.id===wanted)||memory.rows[0]||null,success);
+ const recent=add(root,'div',undefined,'recent');
+ add(recent,'b',t('Last code context','最近一次代码接手'));
+ const last=memory.usage[0];
+ add(recent,'p',last?last.topic+' · '+(last.titles.join(' / ')||t('No matches','未匹配记忆')):t('No memory reads recorded yet.','暂时没有记忆调用记录。'));
+}
+function renderUsage(u){
+ const box=el('usage');box.replaceChildren();box.hidden=!u;if(!u)return;
+ const fmt=n=>n==null?'—':n.toLocaleString(zh?'zh-CN':'en-US');
+ add(box,'h2',t('Project usage','项目用量与复用')).id='usageTitle';
+ const strip=add(box,'div',undefined,'ledgerStats');
+ function value(name,text,over=false){
+  const cell=add(strip,'div');add(cell,'span',name,'small');add(cell,'b',text,over?'over':'');
+ }
+ const saved=u.baseline-u.sent;
+ value(t('Unchanged / reads','未变复用 / 总读取'),fmt(u.repeated)+' / '+fmt(u.reads));
+ value(t('Search hits / searches','记忆命中 / 搜索'),fmt(u.hits)+' / '+fmt(u.searches));
+ value(t('Chars per resume','平均每次接手字符'),u.resumes?fmt(Math.round(u.resume_chars/u.resumes)):'—');
+ value(saved<0?t('Extra JSON chars','额外 JSON 字符'):t('JSON chars saved','净省 JSON 字符'),fmt(Math.abs(saved)),saved<0);
+ value(t('Reported tokens','供应商实报 Token'),fmt(u.measured));
+ value(t('Estimated tokens','含估算 Token'),fmt(u.estimated));
+ add(box,'p',t(
+  'Brief and resume payloads since metering began, full → sent: '+fmt(u.baseline)+' → '+fmt(u.sent)+' chars. '+fmt(u.delta)+' partial updates. Provider totals cover '+fmt(u.reported_calls)+' of '+fmt(u.settled)+' settled calls. — means no data.',
+  '摘要和接手自启用统计起，完整返回 '+fmt(u.baseline)+' 字符，实际返回 '+fmt(u.sent)+' 字符，含 '+fmt(u.delta)+' 次增量。已结算 '+fmt(u.settled)+' 次，其中 '+fmt(u.reported_calls)+' 次有完整实报。— 表示无数据。'),'small');
+}
+function render(){
+ document.documentElement.lang=zh?'zh-CN':'en';el('language').textContent=zh?'English':'中文';
+ el('refresh').textContent=t('Refresh','刷新');
+ if(!data)return;
+ if(data.demo)data=sample();
+ renderUsage(data.usage);
+ el('project').textContent=data.project;
+ if(!started){started=true;if(data.memory){active='long';openTab()}}
+ nav();
+ el('connection').textContent=data.demo?t('Sample project','示例项目'):t('Local · Live','本机 · 实时');
+ el('connection').dataset.mode=data.demo?'demo':'live';
+ el('notice').textContent=data.demo?t('Offline example. Run hl board in your project for live data.','离线示例。进入自己的项目运行 hl board 查看实时数据。'):t('Refreshes every 5s. Reading a record does not claim the task.','每 5 秒刷新。读取记录不会认领任务。');
+ el('refresh').hidden=data.demo;
+ const list=el('list');list.replaceChildren();
+ const current=data.rows.find(r=>idOf(r)===selected)||data.rows[0];selected=current?idOf(current):'';
+ for(const kind of ['team','handoff','task']){
+  const rows=data.rows.filter(r=>r.kind===kind);if(!rows.length)continue;
+  add(list,'h3',label(kind)+' · '+rows.length);
+  for(const r of rows){
+   const btn=add(list,'button',undefined,'item');btn.setAttribute('aria-pressed',String(idOf(r)===selected));
+   add(btn,'b',r.title);add(btn,'small',label(r.state)+(r.revision?' · R'+r.revision:'')+' · '+r.id.slice(0,8));
+   btn.onclick=()=>{selected=idOf(r);for(const b of list.querySelectorAll('button'))b.setAttribute('aria-pressed',String(b===btn));show(r)};
+  }
+ }
+ if(!current)add(list,'p',t('No records yet','暂时没有记录'));
+ show(current);
+}
+async function refresh(){
+ if(loading)return;loading=true;
+ try{
+  const result=await fetch('/state',{headers:{'X-Board-Key':key},cache:'no-store',signal:AbortSignal.timeout(8000)});
+  if(!result.ok)throw Error();
+  const state=await result.json();
+  if(disconnected||JSON.stringify(data)!==JSON.stringify(state)){data=state;disconnected=false;render()}
+ }catch{
+  disconnected=true;data=null;renderUsage(null);el('list').replaceChildren();el('detail').replaceChildren();
+  el('connection').dataset.mode='error';el('connection').textContent=t('Disconnected','已断开');
+  el('notice').textContent=t('Check hl board and reopen the private link.','请检查 hl board 并重新打开完整链接。');
+ }finally{loading=false}
+}
+el('language').onclick=()=>{if(askLeave()){dirty=false;zh=!zh;render();if(active!=='tasks')openTab()}};
+el('refresh').onclick=refresh;
+render();
+if(location.protocol==='file:'){data=sample();render()}else{
+ refresh();setInterval(()=>{if(!document.hidden&&!data?.demo&&active==='tasks')refresh()},5000);
+}
+</script>
+</html>

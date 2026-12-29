@@ -21,7 +21,7 @@ CASES = [
     ("CONTRIBUTING.md", "receipt diagnostics", "incomplete coverage"),
     ("src/handoff_ledger_mcp/task_evidence.py", "MAX_WINDOW", "1200"),
     ("src/handoff_ledger_mcp/context_routes.py", "MAX_SOURCE_BYTES =", "32768"),
-    ("src/handoff_ledger_mcp/context_budget.py", "length > 4000", "budget = 240"),
+    ("src/handoff_ledger_mcp/ledger_context_v1.py", "length > 4000", "budget = 240"),
 ]
 
 

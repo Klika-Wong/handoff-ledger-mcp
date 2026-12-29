@@ -28,13 +28,14 @@ def changes(exchange, task_id, revision, since_revision):
     return dict(items=items, next_revision=position, has_more=len(rows) > 3, unavailable=gaps)
 
 
-def memory_changes(memory, task_id, after_seq):
+def memory_changes(memory, task_id, after_seq, *, snapshot=None):
     """Latest entry per ID, including discarded items. Not an approval feed."""
     if type(after_seq) is not int or after_seq < 0:
         raise ValueError("after_seq must be non-negative")
     scope = task_scope(task_id)
-    _, rows = memory.indexed_entries()
-    rows = sorted((r for r in rows if r["scope"] == scope and r["seq"] > after_seq),
+    rows = memory.indexed_entries(scopes=(scope,))[1] if snapshot is None else snapshot
+    rows = sorted((r for r in rows if r["scope"] == scope and r["seq"] > after_seq
+                   and (not r.get("payload", {}).get("operator_note") or r["payload"].get("use_for_code") is True)),
                   key=lambda r: r["seq"])
     items = []
     remaining = 12000
