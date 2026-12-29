@@ -1,4 +1,5 @@
 """Automatic connection-local MCP adapters. No durable reader state or implicit writes."""
+from collections import OrderedDict
 from threading import Lock
 from typing import get_origin, get_type_hints
 from typing import Any
@@ -17,9 +18,7 @@ INSTRUCTIONS = (
 
 def startup_catalog(exchange, *, home=None, instance=None, archive_task=None,
                     private_home=None, team_peer=None):
-    """Bound integrations can cache their grant catalog once before a model connects."""
-    if any(value is not None for value in (home, instance, archive_task, private_home, team_peer)):
-        return "full"
+    """Bindings constrain authorization independently of discovery."""
     return "standard"
 
 
@@ -34,31 +33,39 @@ def compact_declaration(fn):
 class AutoSession:
     def __init__(self, exchange):
         self.exchange = exchange
-        self.last = {}
+        self.last = OrderedDict()
         self.lock = Lock()
 
     def compare(self, result, fresh, scope):
-        # Retain at most one digest per read tool. Every call recomputes live evidence.
         if isinstance(fresh, dict):
             return conditional(result, fresh, scope)
-        tool = scope[4]
-        digest = _digest([scope, result])
+        # Bounded per-connection LRU of hashes only. Reuse the workbench delta protocol.
+        key = _digest(scope)
+        risky = any(result.get(k) for k in ("warnings", "pending", "question", "conflict_topics"))
         with self.lock:
-            repeated = self.last.get(tool) == digest
-            self.last[tool] = digest
-        if (not fresh and repeated and not result.get("warnings") and not result.get("pending")
-                and not result.get("question") and not result.get("conflict_topics")):
-            return dict(sync="unchanged", project=str(self.exchange.project), **{k: result[k] for k in
-                        ("task_id", "state", "revision") if k in result})
-        return result
+            prior = self.last.pop(key, {})
+            delta = conditional(result, {} if fresh or risky else prior, scope)
+            self.last[key] = delta.get("sync_receipt", prior)
+            if len(self.last) > 8:
+                self.last.popitem(last=False)
+        if delta["sync"] == "full":
+            return result
+        delta.pop("sync_receipt", None)
+        delta.update({k: result[k] for k in ("task_id", "state", "revision") if k in result})
+        return delta
 
-    def choices(self):
+    def choices(self, intent=""):
         # No recency heuristic. Deduplicate a strict task with its own checkpoint.
         with self.exchange.connect() as db:
             rows = db.execute("""SELECT task_id FROM task_handoffs
                 UNION SELECT id FROM tasks UNION SELECT topic FROM directions
                 ORDER BY 1 LIMIT 33""").fetchall()
         ids = [r[0] for r in rows]
+        if 1 < len(ids) <= 32:
+            from .activity import match
+            selected = match(self.exchange, ids, intent)
+            if selected:
+                ids = [selected]
         return dict(selection=selection(ids), tasks=ids[:32], more=len(ids)>32)
 
     def adapt(self, original):
@@ -71,7 +78,7 @@ class AutoSession:
                             previous: dict[str, str] | None = None) -> dict[str, Any]:
                 """Resume the sole or named task. Pass the current goal as intent for related tools. adaptive=false gets full text."""
                 if task_id is None:
-                    choice = self.choices()
+                    choice = self.choices(intent)
                     if choice["selection"] != "unique":
                         return dict(project=str(self.exchange.project), **choice)
                     task_id = choice["tasks"][0]

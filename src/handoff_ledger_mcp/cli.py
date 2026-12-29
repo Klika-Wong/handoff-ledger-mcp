@@ -66,7 +66,7 @@ def _config_snippet(
     if codex_batch:
         if profile not in (None, "full"):
             raise ConnectorError("--codex-batch requires task proposals")
-        profile = "full"
+        profile = "batch"
     if profile is not None:
         args += ["--profile", profile]
     if instance:
@@ -530,7 +530,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_config.add_argument("--agent", help="Agent identifier (defaults to the client format; generic keeps claude-code)")
     for command in (p_config, p_serve):
         # Parse existing deployments without presenting a mode picker.
-        command.add_argument("--profile", choices=("full", "handoff", "observe", "auto"),
+        command.add_argument("--profile", choices=("full", "handoff", "observe", "auto", "batch"),
                              help=argparse.SUPPRESS)
         identity = command.add_mutually_exclusive_group()
         identity.add_argument("--instance", help="Stable per-agent role for private notes and independent feed cursors")

@@ -2,7 +2,7 @@
 
 # 客户端接入与验收手册
 
-## 快速接手（源码预览）
+## 快速接手
 
 用 `hl run "目标"` 让已登录的客户端起草、复核，消耗模型额度。[自动接手与限制](docs/peers.zh-CN.md#一句话接手)
 
@@ -19,7 +19,7 @@
 | 观察话题或离线排队 | [watch、listen 和 guard](docs/peers.zh-CN.md) | watch 不调用，其他模式需要明确授权 |
 | 给定目标后由两端分工 | [team 和 team-status](docs/team.zh-CN.md) | 自动模式调用，手动模式不调用 |
 
-新入口需要安装仓库源码。使用独立虚拟环境在仓库根目录运行 `python -m pip install .`，再用 `hl team --help` 检查版本。为客户端生成配置时加 `--installed`，避免启动包索引里的旧版。
+使用独立虚拟环境运行 python -m pip install --upgrade handoff-ledger-mcp，再用 hl doctor 检查环境。生成配置时可用 --installed 固定当前环境。
 
 ## 在同一个宿主里分开开发和审查
 

@@ -87,6 +87,9 @@ class Exchange:
             except FileExistsError:
                 pass
         with self.connect() as db:
+            # SQLite otherwise autocommits DDL before the first DML statement.
+            # Serialize initializers and roll back the entire upgrade on failure.
+            db.execute("BEGIN IMMEDIATE")
             db.execute("CREATE TABLE IF NOT EXISTS meta (project TEXT NOT NULL)")
             row = db.execute("SELECT project FROM meta").fetchone()
             if row is None:
@@ -454,7 +457,7 @@ class Exchange:
         """List recorded handoff threads (both ad-hoc zero-friction and formal task handoffs)."""
         with self.connect() as db:
             query = (
-                "SELECT h.task_id, h.revision, h.author, h.summary, "
+                "SELECT h.task_id, h.revision, h.author, substr(h.summary,1,200) AS summary, "
                 "CASE WHEN t.id IS NOT NULL THEN 'strict' ELSE 'ad-hoc' END AS mode "
                 "FROM task_handoffs h "
                 "LEFT JOIN tasks t ON t.id = h.task_id "
@@ -677,11 +680,9 @@ class Exchange:
             rows = db.execute(
                 query if limit is None else query + " LIMIT ?",
                 params,
-            ).fetchall()
-        return [
-            dict(id=r["id"], state=r["state"], title=json.loads(r["body"])["title"])
-            for r in rows
-        ]
+            )
+            return [dict(id=r["id"], state=r["state"], title=json.loads(r["body"])["title"])
+                    for r in rows]
 
     def claim(self, task_id: str, worker: str) -> dict:
         text(worker, 100)

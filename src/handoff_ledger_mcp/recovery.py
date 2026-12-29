@@ -81,7 +81,7 @@ def enqueue(ex, topic, args, note, specs):
         raise ValueError("keep HANDOFF_LEDGER_HOME outside the project")
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     now = int(time.time())
-    job = dict(id=uuid4().hex, project=str(ex.project), topic=topic, revision=note["revision"],
+    job = dict(id=uuid4().hex, reconnect=True, project=str(ex.project), topic=topic, revision=note["revision"],
                seal=_seal(note), goal=args.goal, exchange=ex.exchange_dir_name, memory=ex.memory_dir_name,
                no_memory=args.no_memory, window_kib=args.window_kib, relay=args.relay,
                pinned=bool(args.file), candidates=list(dict.fromkeys(specs)), polls=0, runs=0,
@@ -195,6 +195,41 @@ def worker(topic):
             # Never persist prompts, fragments, tracebacks or provider errors in the status.
             job["reason"] = type(exc).__name__
             _store(folder, job, "cancelled" if _cancelled(folder, job) else "needs-review")
+
+
+def reconnect(exchange):
+    """Revive only previously armed jobs, never retry an uncertain model request."""
+    parent = resolve_home() / "code-recovery"
+    if not parent.is_dir() or parent.resolve().is_relative_to(exchange.project):
+        return
+    _unlinked(parent)
+    for path in parent.glob("code-*"):
+        if not _TOPIC.fullmatch(path.name):
+            continue
+        try:
+            folder = _folder(path.name)
+            job = _load(folder)
+            if (job.get("reconnect") is not True or job["project"] != str(exchange.project)
+                    or job["exchange"] != exchange.exchange_dir_name or job["memory"] != exchange.memory_dir_name
+                    or job["state"] not in ("waiting", "running") or service._is_locked(folder / "runner.lock")):
+                continue
+            with service._exclusive_runner_lock(folder / "launch.lock"):
+                with service._exclusive_runner_lock(folder / "runner.lock"):
+                    current = _load(folder)
+                    if current != job or _cancelled(folder, job):
+                        continue
+                    if job["state"] == "running" or time.time() >= job["deadline"]:
+                        job["reason"] = "interrupted_in_flight" if job["state"] == "running" else "wait_expired"
+                        _store(folder, job, "needs-review")
+                        continue
+                    note = exchange.task_handoff(job["topic"])
+                    if note["revision"] != job["revision"] or _seal(note) != job["seal"]:
+                        job["reason"] = "checkpoint_changed"
+                        _store(folder, job, "needs-review")
+                        continue
+                _spawn(folder)
+        except (OSError, ValueError, KeyError, TypeError):
+            continue  # Races or malformed jobs must not disable the MCP connection.
 
 
 def control(project, action, topic=None):

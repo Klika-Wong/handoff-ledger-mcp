@@ -115,6 +115,16 @@ class Recovery(unittest.TestCase):
         self.assertEqual(len(self.calls), 0)
         self.spawn.assert_not_called()
 
+    def test_reconnect_armed_only_and_no_inflight_replay(self):
+        self.queue()
+        recovery.reconnect(self.ex)
+        self.assertEqual(self.spawn.call_count, 2)
+        recovery._store(self.folder, self.load(), "running")
+        recovery.reconnect(self.ex)
+        self.assertEqual(self.load()["reason"], "interrupted_in_flight")
+        self.assertEqual(self.load()["state"], "needs-review")
+        self.assertEqual(self.spawn.call_count, 2)
+
     def test_depleted_then_second_recovers(self):
         self.queue()
         waiting = self.tick([])

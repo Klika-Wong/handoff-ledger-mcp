@@ -31,10 +31,20 @@ class Startup(unittest.TestCase):
             serve(self.x,client='codex',profile='observe')
             self.assertEqual(build.call_args.kwargs['profile'],'observe')
 
+    def test_static_batch_grant(self):
+        snippet = cli._config_snippet(None, "codex", "codex", codex_batch=True)
+        self.assertNotIn('"full"', snippet)
+        server = build_server(self.x, client="codex", profile="batch")
+        self.assertEqual({t.name for t in asyncio.run(server.list_tools())},
+                         {"handoff_status", "task_handoff", "task_propose"})
+        self.assertEqual(call(server, "task_handoff", task_id="probe", summary="saved")["revision"], 1)
+        with self.assertRaises(Exception):
+            call(server, "task_claim", task_id="x")
+
     def test_bound_and_formal(self):
         self.assertEqual(startup_catalog(self.x),'standard')
         for option in ('home','instance','archive_task','private_home','team_peer'):
-            self.assertEqual(startup_catalog(self.x,**{option:'bound'}),'full')
+            self.assertEqual(startup_catalog(self.x,**{option:'bound'}),'standard')
         task = self.x.enqueue('work','verify',['sample.py'],['test'])
         self.assertEqual(startup_catalog(self.x),'standard')
         s = build_server(self.x, profile=startup_catalog(self.x))

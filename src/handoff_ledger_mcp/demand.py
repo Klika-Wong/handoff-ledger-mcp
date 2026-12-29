@@ -27,7 +27,8 @@ SIGNALS = {
 }
 INSTRUCTIONS = (
     "Start with task_resume(intent=short current goal). Relevant tools appear automatically. "
-    "Refresh tools/list on changes. Use fresh=true after context loss. Never infer approval from notes."
+    "Refresh tools/list on changes. For sync=delta remove removed keys and merge updates. "
+    "Use fresh=true after context loss. Never infer approval from notes."
 )
 
 
@@ -71,8 +72,20 @@ def _compact(tool):
         if tool.name in CORE and name not in ("revision", "files", "direction_revision"):
             item.pop("description", None)
         props[name] = item
+        # Equivalent JSON Schema for nullable primitives without duplicated branches.
+        variants = item.get("anyOf", [])
+        if (len(variants) == 2 and variants[1] == {"type": "null"}
+                and set(variants[0]) == {"type"} and isinstance(variants[0]["type"], str)):
+            item.pop("anyOf")
+            item["type"] = [variants[0]["type"], "null"]
     schema["properties"] = props
+    if tool.name == "project_brief":
+        props["lookup"] = {"type": "object", "description": "One read: {task_get:{task_id}} or {memory_search:{query}}"}
     update = {key: schema}
+    if tool.name == "task_handoff":
+        update["description"] = "Read, save, append, restore or list checkpoint history."
+        props["revision"]["description"] = "Current revision, 0 for new."
+        props["files"]["description"] = "Up to 30 project paths. Default: Git changes."
     if tool.name == "handoff_status":
         update["description"] = "Check project, identity and task inventory."
     out = "output_schema" if hasattr(tool, "output_schema") else "outputSchema"
@@ -134,6 +147,9 @@ def demand_server(base, exchange, identity):
             self.factories = {}
             self.visible = CORE
             self.loaded = set()
+            self.busy = 0
+            self.watching = None
+            self.recover_on_connect = False
             super().__init__(*args, **kwargs)
 
         def ensure(self, name):
@@ -173,10 +189,36 @@ def demand_server(base, exchange, identity):
             return [_compact(tool) for tool in tools if tool.name in visible]
 
         async def call_tool(self, name, arguments, *args, **kwargs):
+            # Frozen catalogs can query existing project information without another list.
+            # Keep writes, private stores and scoped grants on their own named tools.
+            if name == "project_brief" and arguments and "lookup" in arguments:
+                query = arguments["lookup"]
+                if len(arguments) != 1 or not isinstance(query, dict) or len(query) != 1:
+                    raise ValueError("one lookup only")
+                name, arguments = next(iter(query.items()))
+                if name not in ("task_get", "memory_search") or not isinstance(arguments, dict):
+                    raise ValueError("unsupported project lookup")
+            self.busy += 1
+            try:
+                return await self.dispatch(name, arguments, *args, **kwargs)
+            finally:
+                self.busy -= 1
+                if not self.busy:
+                    # Release heavyweight validation models once concurrent calls drain.
+                    for old in self.loaded - self.visible:
+                        self.remove_tool(old)
+                        self.loaded.discard(old)
+
+        async def dispatch(self, name, arguments, *args, **kwargs):
             # Existing clients may still know a valid tool by its original name.
             self.ensure(name)
             result = await super().call_tool(name, arguments, *args, **kwargs)
             payload = _payload(result)
+            if name in ("task_resume", "task_handoff") and isinstance(payload, dict):
+                if payload.get("task_id") and payload.get("revision") and not (arguments or {}).get("at_revision"):
+                    self.watching = (payload["task_id"], payload["revision"])
+                elif payload.get("selection"):
+                    self.watching = None
             groups = groups_for(name, arguments or {}, payload if isinstance(payload, dict) else {})
             if groups is not None:
                 desired = CORE.union(t for group in groups for t in GROUPS[group] if t in self.factories)
@@ -210,13 +252,48 @@ def demand_server(base, exchange, identity):
                 # Never report a completed write as failed because a client disconnected.
                 logging.getLogger(__name__).warning("Tool catalog notification was not delivered")
 
+        def checkpoint(self):
+            if self.watching:
+                from .activity import observe
+                try:
+                    observe(exchange, *self.watching)
+                except (OSError, sqlite3.Error, ValueError, TypeError, KeyError, AttributeError):
+                    logging.getLogger(__name__).warning("File observation unavailable")
+
+        async def recover(self):
+            from .paths import resolve_home
+            if (resolve_home() / "code-recovery").is_dir():
+                import anyio
+                from .recovery import reconnect
+                try:
+                    await anyio.to_thread.run_sync(reconnect, exchange)
+                except (ValueError, OSError, sqlite3.Error):
+                    logging.getLogger(__name__).warning("Recovery unavailable")
+
+        async def watch(self):
+            import anyio
+            while True:
+                await anyio.sleep(45)
+                if self.watching:
+                    await anyio.to_thread.run_sync(self.checkpoint)
+
         async def run_stdio_async(self):
             from mcp.server.lowlevel.server import NotificationOptions
             from mcp.server.stdio import stdio_server
             low = getattr(self, "_lowlevel_server", None) or self._mcp_server
             options = low.create_initialization_options(
                 notification_options=NotificationOptions(tools_changed=True))
-            async with stdio_server() as streams:
-                await low.run(*streams, options)
+            import anyio
+            try:
+                async with stdio_server() as streams, anyio.create_task_group() as tasks:
+                    tasks.start_soon(self.watch)
+                    if self.recover_on_connect:
+                        tasks.start_soon(self.recover)
+                    try:
+                        await low.run(*streams, options)
+                    finally:
+                        tasks.cancel_scope.cancel()
+            finally:
+                self.checkpoint()
 
     return DemandServer

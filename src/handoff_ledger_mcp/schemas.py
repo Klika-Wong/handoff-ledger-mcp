@@ -13,7 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 
 class _ToolOutput(BaseModel):
-    model_config = ConfigDict(extra="allow")
+    model_config = ConfigDict(extra="allow", defer_build=True)
 
     def model_dump(self, *args: Any, exclude_unset: bool = True, **kwargs: Any) -> dict[str, Any]:
         return super().model_dump(*args, exclude_unset=exclude_unset, **kwargs)

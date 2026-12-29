@@ -2,7 +2,7 @@
 
 # Client setup and review guide
 
-## Quick start (source preview)
+## Quick start
 
 Use `hl run "goal"` for a draft and review with signed-in clients. Model quota applies. [Automatic handoff and limits](peers.en.md#one-command-handoff)
 
@@ -16,11 +16,11 @@ Use `hl go` to return or `hl go --topic TOPIC` to recheck a handoff. Review warn
 - [Watch a topic or schedule listeners](peers.en.md) for metadata notifications or authorized model wake-ups.
 - [Run a peer project](peers.en.md#peer-projects) for negotiated claims and cross-review. Use `--manual` to avoid launching hosts.
 
-Install this checkout in a fresh virtual environment with `python -m pip install .` and check `hl team --help`. Pass `--installed` to `hl config` to keep both clients on that environment.
+Install in a fresh virtual environment with `python -m pip install --upgrade handoff-ledger-mcp` and check `hl team --help`. Pass `--installed` to `hl config` to keep both clients on that environment.
 
 ## Independent roles in one harness
 
-With 0.6.0 installed, generate a separate config per worker from the same working tree.
+With 0.7.0 installed, generate a separate config per worker from the same working tree.
 
 For temporary workers, run `hl --project . serve --agent codex --isolated-instance` per process; private notes and context clear on normal exit (save shared progress with `task_handoff` first). Use `--instance` when private notes must survive restarts. A shared stdio connection has one identity and cannot separate subagents; host permissions still govern direct file access.
 

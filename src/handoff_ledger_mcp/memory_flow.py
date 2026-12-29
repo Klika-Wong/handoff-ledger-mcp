@@ -1006,15 +1006,16 @@ class MemoryFlow:
         return self._index()["counts"]
 
     @contextmanager
-    def locked_entries(self, *, include_pins=False):
+    def locked_entries(self, *, include_pins=False, scope=None):
         """Hold task source versions stable while a checkpoint commits."""
         with _writer_lock(self):
             self._index()
             with closing(sqlite3.connect(self.index_path)) as db:
                 db.row_factory = sqlite3.Row
                 rows = db.execute(
-                    "SELECT * FROM entries WHERE (scope LIKE 'task:%' AND stage IN ('active','candidate')) "
-                    "OR (? AND scope='project' AND pinned=1 AND stage='active')", (include_pins,)
+                    "SELECT * FROM entries WHERE (scope LIKE 'task:%' AND (? IS NULL OR scope=?) "
+                    "AND stage IN ('active','candidate')) OR (? AND scope='project' AND pinned=1 AND stage='active')",
+                    (scope, scope, include_pins)
                 )
                 yield [self._row_to_entry(row) for row in rows]
 

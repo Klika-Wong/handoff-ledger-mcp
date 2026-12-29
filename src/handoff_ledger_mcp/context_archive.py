@@ -40,6 +40,7 @@ class ContextArchive:
             )""")
             required = {"task_id", "session_id", "char_count"}
             if required.issubset(row[1] for row in db.execute("PRAGMA table_info(blocks)")):
+                self._indexes(db)
                 return
             # Recheck under the write lock: another project client may have upgraded first.
             db.execute("BEGIN IMMEDIATE")
@@ -50,6 +51,14 @@ class ContextArchive:
                 db.execute("ALTER TABLE blocks ADD COLUMN session_id TEXT")
             if "char_count" not in columns:
                 db.execute("ALTER TABLE blocks ADD COLUMN char_count INTEGER")
+            self._indexes(db)
+
+    @staticmethod
+    def _indexes(db):
+        # Stream newest first without sorting large conversation bodies in a temp table.
+        for key, columns in (("recent", "created_at DESC"), ("task", "task_id,created_at DESC"),
+                             ("session", "session_id,created_at DESC")):
+            db.execute(f"CREATE INDEX IF NOT EXISTS blocks_{key} ON blocks({columns})")
 
     @contextmanager
     def _connect(self):
@@ -145,19 +154,20 @@ class ContextArchive:
             raise MemoryFlowError("limit must be between 1 and 50")
         task_id, session_id = self._scope(task_id, session_id)
         where, params = self._where(task_id, session_id)
+        needle = query.casefold()
+        matches = []
         with self._connect() as db:
             rows = db.execute(
                 f"SELECT id, tier, content, sources, task_id, session_id FROM blocks"
                 f"{where} ORDER BY created_at DESC", params,
-            ).fetchall()
-        matches = []
-        for block_id, tier, content, sources, b_task, b_session in rows:
-            if query.casefold() in content.casefold():
-                matches.append({"id": block_id, "tier": tier, "content": content,
-                                "source_ids": json.loads(sources),
-                                "task_id": b_task, "session_id": b_session})
-                if len(matches) == limit:
-                    break
+            )
+            for block_id, tier, content, sources, b_task, b_session in rows:
+                if needle in content.casefold():
+                    matches.append({"id": block_id, "tier": tier, "content": content,
+                                    "source_ids": json.loads(sources),
+                                    "task_id": b_task, "session_id": b_session})
+                    if len(matches) == limit:
+                        break
         return matches
 
     def expand(self, block_id: str, recursive: bool = False, task_id=None, session_id=None) -> dict:

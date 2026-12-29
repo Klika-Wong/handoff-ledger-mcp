@@ -1,5 +1,13 @@
 # Changelog · 版本记录
 
+## Handoff Ledger MCP 0.7.0
+
+- 普通及绑定连接按需加载工具，Codex 固定批处理只注册授权的三项。Fresh connections advertise four tools, with a separate three-tool Codex batch grant.
+- 归档流式检索，按任务筛选记忆，限制每个连接内的指纹数量。Stream archive searches and bound per-connection memory.
+- 自动定位明确的 Git 改动，记录已有文件的变化，复核暂存区与检查结果。Use unambiguous Git matches and recheck recorded work.
+- 仅唤醒此前已授权的等待作业。Resume armed waiting jobs without replaying uncertain calls.
+- 交换库升级事务回滚，诊断命令在副本上验证迁移。Rehearse upgrades with hl doctor.
+
 ## Handoff Ledger MCP 0.6.0
 
 - 未刷新工具清单的连接可在下次启动时恢复最近请求的工具组。Reconnecting clients can discover requested tool groups even when they ignored a list change.

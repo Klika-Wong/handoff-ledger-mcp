@@ -67,13 +67,12 @@ async def _probe(repo, agent, checks):
                 )
 
             found = {tool.name for tool in (await session.list_tools()).tools}
-            checks[agent + "_tools"] = {
-                "task_resume",
-                "context_window",
-                "context_share",
-                "project_brief",
-                "task_handoff",
-            } <= found
+            checks[agent + "_tools"] = found == {
+                "task_resume", "handoff_status", "project_brief", "task_handoff",
+            }
+            await call("task_resume", intent="source documents")
+            expanded = {tool.name for tool in (await session.list_tools()).tools}
+            checks[agent + "_sources"] = {"context_window", "context_share"} <= expanded
             status = await call("handoff_status")
             checks[agent + "_binding"] = (
                 Path(status["project"]) == repo and status["agent"] == agent
@@ -82,7 +81,7 @@ async def _probe(repo, agent, checks):
                 saved = await call("task_handoff", summary="Demo change")
                 checks["write"] = saved["revision"] == 1 and saved["receipt"]["verified"]
             else:
-                note = await call("task_resume")
+                note = await call("task_resume", fresh=True)
                 checks["read"] = note["revision"] == 1 and note["author"] == "writer"
                 checks["file_change"] = note["receipt"]["changed"] == ["sample.py"]
                 stale = await session.call_tool("task_handoff", {"summary": "old", "revision": 0})
@@ -91,6 +90,41 @@ async def _probe(repo, agent, checks):
                     and "handoff conflict" in stale.content[0].text
                     and (await call("task_handoff"))["revision"] == 1
                 )
+
+
+def upgrade_probe(root, directory):
+    """Exercise the real migrations against a temporary copy, never the live database."""
+    from contextlib import closing
+    from .exchange import Exchange
+    from .paths import is_link
+    source = directory / "exchange.sqlite3"
+    for suffix in ("", "-wal", "-journal", "-shm"):
+        path = Path(str(source) + suffix)
+        if is_link(path) or (path.exists() and (not path.is_file() or path.stat().st_nlink != 1)):
+            raise ValueError("unsafe database path")
+    if not source.exists():
+        return "new"
+    with tempfile.TemporaryDirectory() as base:
+        copy = Path(base).resolve()
+        target = copy / ".handoff-ledger"
+        target.mkdir()
+        def progress(status, remaining, total):
+            if status in (5, 6):
+                raise ValueError("database busy")
+        with closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True, timeout=2)) as src, \
+                closing(sqlite3.connect(target / source.name)) as dst:
+            src.backup(dst, pages=128, progress=progress)
+            if dst.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+                raise ValueError("integrity check failed")
+            if dst.execute("SELECT project FROM meta").fetchall() != [(str(root.resolve()),)]:
+                raise ValueError("project mismatch")
+            dst.execute("UPDATE meta SET project=?", (str(copy),))
+            dst.commit()
+        trial = Exchange(copy, exchange_dir=".handoff-ledger", memory_dir=".handoff-ledger/memory")
+        with trial.connect() as db:
+            if db.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+                raise ValueError("migration check failed")
+        return "verified_copy"
 
 
 def diagnose(project=None, exchange_dir=None, memory_dir=None):
@@ -116,6 +150,12 @@ def diagnose(project=None, exchange_dir=None, memory_dir=None):
         while not parent.exists() and parent != parent.parent:
             parent = parent.parent
         checks[name + "_access_hint"] = parent.is_dir() and os.access(parent, os.W_OK)
+    try:
+        result["upgrade"] = upgrade_probe(root, Path(result["exchange"]))
+        checks["exchange_upgrade"] = True
+    except (sqlite3.Error, ValueError, OSError):
+        checks["exchange_upgrade"] = False
+        result["upgrade"] = "Check project binding and database integrity before upgrading."
     db = sqlite3.connect(":memory:")
     try:
         db.execute("CREATE VIRTUAL TABLE probe USING fts5(body)")

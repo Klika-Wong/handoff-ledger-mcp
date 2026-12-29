@@ -139,7 +139,7 @@ def memory_block(rows, topic, mode):
     )
 
 
-def _load_memory_rows(ex, *, all_entries: bool = False) -> list[dict]:
+def _load_memory_rows(ex, *, all_entries: bool = False, topic=None, shared=True) -> list[dict]:
     root = safe_subdir(ex.project, ex.memory_dir_name)
     if not (root / "events").is_dir():
         return []
@@ -147,8 +147,8 @@ def _load_memory_rows(ex, *, all_entries: bool = False) -> list[dict]:
     if all_entries:
         _, rows = store.indexed_entries()
         return list(rows)
-    with store.locked_entries(include_pins=True) as rows:
-        return list(rows)
+    with store.locked_entries(include_pins=shared, scope=task_scope(topic)) as rows:
+        return rows
 
 
 def context(ex, topic, revision, mode):
@@ -157,7 +157,7 @@ def context(ex, topic, revision, mode):
     if mode == "head":
         return {}
     scope = task_scope(topic)
-    rows = _load_memory_rows(ex)
+    rows = _load_memory_rows(ex, topic=topic, shared=mode == "shared")
     block = memory_block(rows, topic, mode)
     history = []
     omitted_history_refs = []
@@ -450,7 +450,7 @@ class OmittedContextReader:
             raise ValueError("expected_revision must be a non-negative integer")
         if type(initial_input_chars) is not int or not 0 <= initial_input_chars <= max_total_chars:
             raise ValueError("initial_input_chars must fit the total input limit")
-        rows = _load_memory_rows(ex)
+        rows = _load_memory_rows(ex, topic=topic, shared=mode == "shared")
         current_hash = digest(memory_block(rows, topic, mode))
         if expected_context_hash is not None and current_hash != expected_context_hash:
             raise ValueError("shared context changed (stale context hash)")

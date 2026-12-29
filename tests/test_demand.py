@@ -45,6 +45,29 @@ class Demand(unittest.TestCase):
         self.assertEqual(names(a),CORE)
         self.assertNotIn("team_submit",a.loaded)
 
+    def test_reclaim_and_reload(self):
+        s = self.server()
+        for _ in range(3):
+            call(s, "task_resume", intent="private notes")
+            self.assertIn("private_recall", names(s))
+            self.assertEqual(call(s, "private_recall")["total"], 0)
+            call(s, "task_resume", intent="continue")
+            self.assertEqual(names(s), CORE)
+            self.assertEqual(s.loaded, CORE)
+
+    def test_frozen_lookup(self):
+        s = self.server()
+        names(s)
+        query = {"query": "planning"}
+        via = call(s, "project_brief", lookup={"memory_search": query})
+        direct = call(s, "memory_search", **query)
+        via.pop("reference_now")
+        direct.pop("reference_now")
+        self.assertEqual(via, direct)
+        for tool in ("task_submit", "private_recall", "context_share", "project_brief"):
+            with self.assertRaises(Exception):
+                call(s, "project_brief", lookup={tool: {}})
+
     def test_identity_and_access(self):
         anon = self.server(None)
         call(anon,"task_resume",intent="private_note team_submit context_share")
@@ -92,6 +115,9 @@ class Demand(unittest.TestCase):
                 return {t.name for t in (await client.list_tools()).tools}
 
             self.assertEqual(await listed(), CORE)
+            lookup = await client.call_tool("project_brief", {"lookup": {"memory_search": {"query": "demo"}}})
+            self.assertFalse(lookup.model_dump(by_alias=True)["isError"])
+            self.assertIn("memory_search", await listed())
             for goal, expected in [("private notes",CORE | {"private_note","private_recall"}),("continue",CORE)]:
                 changed.clear()
                 result = await client.call_tool("task_resume", {"intent":goal})

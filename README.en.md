@@ -28,15 +28,15 @@
 
 <p align="center"><sub>About 10 seconds, illustrated from a real demo run: two MCP processes share a temporary Git repository. No AI account required.</sub></p>
 
-## Quick start (source preview)
+## Quick start
 
-Install the checkout with `python -m pip install .` in an isolated environment. Run `hl clients` to detect Antigravity, Codex, Claude Code, Gemini CLI and OpenCode. Sign in to the clients you plan to use.
+Install or upgrade with `python -m pip install --upgrade handoff-ledger-mcp` in an isolated environment. Run `hl clients` to detect Antigravity, Codex, Claude Code, Gemini CLI and OpenCode. Sign in to the clients you plan to use.
 
 ```bash
 hl run "Draft a five-item weekend camping checklist and check for omissions"
 ```
 
-This uses model quota. The second client receives the goal and the first draft for review. Only text from this run is shared. No client configuration edits are needed. A single installed client answers once. Use `hl clients` to check detection. [Usage and limits](docs/guide.en.md#quick-start-source-preview)
+This uses model quota. The second client receives the goal and the first draft for review. Only text from this run is shared. No client configuration edits are needed. A single installed client answers once. Use `hl clients` to check detection. [Usage and limits](docs/guide.en.md#quick-start)
 
 In a trusted Git checkout, describe the change. The CLI finds relevant sources and tests, checks the baseline, applies edits in batches and reruns tests. On explicit quota exhaustion the next available model continues from the last complete edit. Automatic code routing may share excerpts and enabled notes with multiple installed clients and consume quota. Restrict it with `--only` or `--fallback`. In trusted projects, `hl code "goal" --yes --auto-resume` enables [unattended quota recovery](docs/peers.en.md#automatic-quota-recovery). Automatic mode reads excerpts on demand, including uncommitted edits. The default source and test budget is 48 KiB per request. Use `--window-kib 24` for a smaller budget.
 
@@ -158,7 +158,7 @@ Expect `demo.py` under `changed`.
 | **Token & evidence efficiency** | Unchanged-excerpt receipts (`held_excerpt_sha256`), multi-source shared findings with explicit stale `evidence_recheck`, on-demand omitted-context paging, and shared task token budgets (`hl usage`) | `context_window` · `context_share` · `hl usage` |
 | **Peer projects & background ops** | Configurable 2–6 peer rosters, read-only JSON artifact verification, opt-in background service (`hl service`), and cross-device offline bundles | `hl team` · `hl team-verifier` · `hl service` · `hl offline` |
 
-0.6.0 starts ordinary sessions with four tools and loads related tools on demand within the connected identity’s permissions. See [automatic discovery](https://github.com/Klika-Wong/handoff-ledger-mcp/blob/main/docs/auto-session.md) and [server.py](https://github.com/Klika-Wong/handoff-ledger-mcp/blob/main/src/handoff_ledger_mcp/server.py).
+0.7.0 starts ordinary and bound sessions with four tools and loads related tools on demand within the connected identity’s permissions. See [automatic discovery](https://github.com/Klika-Wong/handoff-ledger-mcp/blob/main/docs/auto-session.md) and [server.py](https://github.com/Klika-Wong/handoff-ledger-mcp/blob/main/src/handoff_ledger_mcp/server.py).
 
 ## How a stale note gets caught
 

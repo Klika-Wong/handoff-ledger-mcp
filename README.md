@@ -28,15 +28,15 @@
 
 <p align="center"><sub>约 10 秒。根据本地演示脚本的真实输出制作：两个 MCP 进程共用一个临时 Git 仓库，无需 AI 账号。</sub></p>
 
-## 快速上手（源码预览）
+## 快速上手
 
-在独立 Python 环境执行 `python -m pip install .`，用 `hl clients` 识别 Antigravity、Codex、Claude Code、Gemini CLI 和 OpenCode。先登录打算使用的客户端。
+在独立 Python 环境执行 `python -m pip install --upgrade handoff-ledger-mcp`，用 `hl clients` 识别 Antigravity、Codex、Claude Code、Gemini CLI 和 OpenCode。先登录打算使用的客户端。
 
 ```bash
 hl run "给周末露营列一份五项清单，再复核有没有遗漏"
 ```
 
-这会使用模型额度。程序自动选模型，将目标和初稿交给下一端，最后显示复核结果。只传本轮文字，不用改客户端配置。只有一端时只作答一次。先看可识别的客户端用 `hl clients`。[查看用法和边界](README.zh-CN.md#快速接手源码预览)
+这会使用模型额度。程序自动选模型，将目标和初稿交给下一端，最后显示复核结果。只传本轮文字，不用改客户端配置。只有一端时只作答一次。先看可识别的客户端用 `hl clients`。[查看用法和边界](README.zh-CN.md#快速接手)
 
 在可信 Git 项目里说清目标，程序会找相关源码和测试，先跑测试，再分批修改和复测。遇到明确的额度耗尽信号时，程序丢弃未完成的回复，从上次完整修改继续，直到测试通过或候选用尽。自动模式可向多个已安装客户端及其可见模型发送片段和共享记忆并消耗额度。可用 `--only` 或 `--fallback` 限定范围。可信项目可用 `hl code "目标" --yes --auto-resume` 在额度恢复后自动续做。[查看等待和取消方式](docs/peers.zh-CN.md#额度恢复后自动续做)。自动模式按需读取代码片段，包含当前未提交的修改。默认每轮给模型最多 48 KiB 源码和测试内容，可用 `--window-kib 24` 调小。
 
@@ -157,7 +157,7 @@ args = ["handoff-ledger-mcp", "serve", "--agent", "codex"]
 | **Token 效率与证据复用** | 源码未变免重传回执（`held_excerpt_sha256`）、带显式过期标记（`evidence_recheck`）与多文件依赖的共享结论、超长上下文按需补读、任务级共享 Token 预算（`hl usage`） | `context_window` · `context_share` · `hl usage` |
 | **多端协作与后台运维** | 2–6 成员自由组队、独立 JSON 产物验证、可选用户级后台常驻（`hl service`）、跨设备离线交接包 | `hl team` · `hl team-verifier` · `hl service` · `hl offline` |
 
-0.6.0 普通连接先公布四个常用工具，再根据任务加载相关工具。具体权限由连接身份决定。详见[按需加载](docs/auto-session.md)，工具定义见 [server.py](src/handoff_ledger_mcp/server.py)。
+0.7.0 的普通连接、团队和独立实例先公布四个常用工具，再根据任务加载相关工具。具体权限由连接身份决定。详见[按需加载](docs/auto-session.md)，工具定义见 [server.py](src/handoff_ledger_mcp/server.py)。
 
 ## 交接时怎样发现摘要过时
 
