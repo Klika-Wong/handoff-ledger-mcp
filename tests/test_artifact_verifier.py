@@ -77,6 +77,28 @@ class ArtifactVerification(unittest.TestCase):
         actor = self.board()["ownership"]["a"]
         self.submit(actor, dict(items=[dict(id="a", artifact=artifact, evidence=evidence)]))
 
+    def test_receipt_waits_for_concurrent_writer(self):
+        ident = self.approve()
+        locked = threading.Event()
+
+        def writer():
+            with self.ex.connect() as db:
+                db.execute("BEGIN IMMEDIATE")
+                locked.set()
+                time.sleep(0.25)
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            def finished(*args):
+                pool.submit(writer)
+                if not locked.wait(2):
+                    raise RuntimeError("writer did not start")
+                return "verified", "valid_json_object", 1
+
+            with patch.object(verifier, "_supervise", side_effect=finished) as supervise:
+                result = verifier.run(self.ex, ident)
+            supervise.assert_called_once()
+            self.assertEqual(result["status"], "verified")
+
     def approve(self, *, timeout=5):
         item = self.board()["work"]["a"]
         return verifier.authorize(self.ex, self.run_id, "a", "json-object",

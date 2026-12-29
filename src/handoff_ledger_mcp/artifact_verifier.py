@@ -573,7 +573,9 @@ def run(ex, ident, *, cancel=None, home=None):
     except Exception:
         # Never promote partial output or leak unexpected worker/host exception text.
         outcome, reason, size = "failed", "runner_error", 0
-    with _connect(ex) as db:
+    # The worker has exited. Allow concurrent control writes to finish
+    # before rechecking authorization and recording the single receipt.
+    with ex.connect() as db:
         db.execute("BEGIN IMMEDIATE")
         changed = _guard(db, row, project=ex.project, home=home)
         if changed:
