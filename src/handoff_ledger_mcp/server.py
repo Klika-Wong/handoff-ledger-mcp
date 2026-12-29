@@ -216,11 +216,14 @@ def build_server(
         log_level="ERROR",
     )
     memory_dir = exchange.memory_dir_name
+    if profile == "standard":
+        server.parameters = {}
 
     def register_tool(fn):
         if not complete and fn.__name__ not in selected:
             return fn
         if profile == "standard":
+            server.parameters[fn.__name__] = fn
             server.factories[fn.__name__] = lambda: install(fn)
             return fn
         return install(fn)
@@ -1079,6 +1082,30 @@ def build_server(
             """
             return private_store().query(q=query, stage=None, limit=limit)
 
+    if profile == "standard":
+        from .demand import BY_TOOL
+
+        def enable_bridge():
+            @server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True,
+                                                    idempotentHint=False, openWorldHint=True))
+            def ledger_action(tool: str = "", params: dict[str, Any] | None = None) -> dict[str, Any]:
+                """Frozen catalog. List names with {}, inspect with tool, execute with tool and params (may write)."""
+                if not tool:
+                    return {"tools": sorted(set(server.factories).intersection(BY_TOOL))}
+                if tool not in BY_TOOL or tool not in server.factories:
+                    raise tool_error_cls("unknown or unavailable tool")
+                from inspect import signature, Parameter
+                fields = signature(server.parameters[tool]).parameters
+                return {"tool": tool, "parameters": [
+                    key + ("?" if arg.default is not Parameter.empty else "")
+                    for key, arg in fields.items()
+                ]}
+
+        server.factories["ledger_action"] = enable_bridge
+        server.read_stamps = auto.last
+        if client and not private_home:
+            from .sync import _digest
+            auto.owner = server.owner = _digest([client, team_peer, archive_task, str(home or "")])
     return server
 
 
@@ -1092,6 +1119,8 @@ def serve(
     private_home: str | Path | None = None,
     team_peer: str | None = None,
     profile: str | None = None,
+    _resume=None,
+    _save=None,
 ) -> None:
     """Choose the startup catalog without changing explicit access restrictions."""
     if profile is None:
@@ -1103,4 +1132,9 @@ def serve(
     if profile == "standard":
         # Only ordinary clients can revive already authorized operator jobs.
         server.recover_on_connect = bool(client and not any((home, instance, archive_task, private_home, team_peer)))
+        if _resume is not None:
+            server.recover_on_connect = False
+            server.restore(_resume)
     server.run(transport="stdio")
+    if _save is not None and profile == "standard":
+        _save.update(server.freeze())

@@ -20,7 +20,7 @@ Install in a fresh virtual environment with `python -m pip install --upgrade han
 
 ## Independent roles in one harness
 
-With 0.7.0 installed, generate a separate config per worker from the same working tree.
+With 0.8.0 installed, generate a separate config per worker from the same working tree.
 
 For temporary workers, run `hl --project . serve --agent codex --isolated-instance` per process; private notes and context clear on normal exit (save shared progress with `task_handoff` first). Use `--instance` when private notes must survive restarts. A shared stdio connection has one identity and cannot separate subagents; host permissions still govern direct file access.
 

@@ -72,22 +72,24 @@ def _compact(tool):
         if tool.name in CORE and name not in ("revision", "files", "direction_revision"):
             item.pop("description", None)
         props[name] = item
-        # Equivalent JSON Schema for nullable primitives without duplicated branches.
+        # Equivalent JSON Schema for nullable primitive, object and array types.
         variants = item.get("anyOf", [])
         if (len(variants) == 2 and variants[1] == {"type": "null"}
-                and set(variants[0]) == {"type"} and isinstance(variants[0]["type"], str)):
+                and set(variants[0]) <= {"type", "items", "additionalProperties"}
+                and isinstance(variants[0].get("type"), str)):
             item.pop("anyOf")
-            item["type"] = [variants[0]["type"], "null"]
+            item.update(variants[0])
+            item["type"] = [item["type"], "null"]
     schema["properties"] = props
     if tool.name == "project_brief":
-        props["lookup"] = {"type": "object", "description": "One read: {task_get:{task_id}} or {memory_search:{query}}"}
+        props["lookup"] = {"type": "object", "description": "One: task_get, context_plan, memory_search. Map name to args."}
     update = {key: schema}
     if tool.name == "task_handoff":
         update["description"] = "Read, save, append, restore or list checkpoint history."
         props["revision"]["description"] = "Current revision, 0 for new."
         props["files"]["description"] = "Up to 30 project paths. Default: Git changes."
     if tool.name == "handoff_status":
-        update["description"] = "Check project, identity and task inventory."
+        update["description"] = "Project, identity and tasks."
     out = "output_schema" if hasattr(tool, "output_schema") else "outputSchema"
     if getattr(tool, out, None):
         update[out] = {k: v for k, v in getattr(tool, out).items() if k != "title"}
@@ -148,9 +150,27 @@ def demand_server(base, exchange, identity):
             self.visible = CORE
             self.loaded = set()
             self.busy = 0
+            self.owner = None
+            self.bridge = False
+            self.anchor = uuid.uuid4().hex
             self.watching = None
             self.recover_on_connect = False
             super().__init__(*args, **kwargs)
+
+        def freeze(self):
+            return dict(bridge=self.bridge, stamps=list(self.read_stamps.items()), watching=self.watching, anchor=self.anchor,
+                        visible=sorted(self.visible), first=self.first_list,
+                        key=self.hints.key, pending=self.hints.pending)
+
+        def restore(self, state):
+            self.read_stamps.update(state["stamps"])
+            self.bridge = state.get("bridge", False)
+            self.anchor = state.get("anchor", self.anchor)
+            self.watching = tuple(state["watching"]) if state["watching"] else None
+            self.visible = CORE.union(set(state["visible"]).intersection(self.factories))
+            self.first_list = state["first"]
+            self.hints.key = state["key"]
+            self.hints.pending = state["pending"]
 
         def ensure(self, name):
             # Only factories registered for this identity are reachable.
@@ -168,6 +188,9 @@ def demand_server(base, exchange, identity):
                 if self.first_list:
                     self.first_list = False
                     groups = self.hints.start(session)
+                    if groups and "ledger_action" in self.factories:
+                        self.bridge = True
+                        self.visible = self.visible.union({"ledger_action"})
                     self.visible = self.visible.union(t for g in groups for t in GROUPS[g] if t in self.factories)
                 else:
                     self.hints.acknowledge()
@@ -189,6 +212,16 @@ def demand_server(base, exchange, identity):
             return [_compact(tool) for tool in tools if tool.name in visible]
 
         async def call_tool(self, name, arguments, *args, **kwargs):
+            if name == "ledger_action":
+                if not self.bridge or not isinstance(arguments, dict):
+                    raise ValueError("compatibility tool unavailable")
+                if "params" in arguments:
+                    target = arguments.get("tool")
+                    if (set(arguments) != {"tool", "params"} or not isinstance(target, str)
+                            or target not in BY_TOOL or target not in self.factories
+                            or not isinstance(arguments["params"], dict)):
+                        raise ValueError("expected one available tool and its parameters")
+                    name, arguments = target, arguments["params"]
             # Frozen catalogs can query existing project information without another list.
             # Keep writes, private stores and scoped grants on their own named tools.
             if name == "project_brief" and arguments and "lookup" in arguments:
@@ -196,7 +229,7 @@ def demand_server(base, exchange, identity):
                 if len(arguments) != 1 or not isinstance(query, dict) or len(query) != 1:
                     raise ValueError("one lookup only")
                 name, arguments = next(iter(query.items()))
-                if name not in ("task_get", "memory_search") or not isinstance(arguments, dict):
+                if name not in ("task_get", "memory_search", "context_plan") or not isinstance(arguments, dict):
                     raise ValueError("unsupported project lookup")
             self.busy += 1
             try:
@@ -215,13 +248,21 @@ def demand_server(base, exchange, identity):
             result = await super().call_tool(name, arguments, *args, **kwargs)
             payload = _payload(result)
             if name in ("task_resume", "task_handoff") and isinstance(payload, dict):
+                before = self.watching
                 if payload.get("task_id") and payload.get("revision") and not (arguments or {}).get("at_revision"):
                     self.watching = (payload["task_id"], payload["revision"])
                 elif payload.get("selection"):
                     self.watching = None
+                if before != self.watching:
+                    from .activity import bookmark, observe_safely
+                    if before:
+                        observe_safely(exchange, before)
+                    bookmark(exchange, self.owner, self.anchor, self.watching)
             groups = groups_for(name, arguments or {}, payload if isinstance(payload, dict) else {})
             if groups is not None:
                 desired = CORE.union(t for group in groups for t in GROUPS[group] if t in self.factories)
+                if self.bridge:
+                    desired = desired.union({"ledger_action"})
                 if desired != self.visible:
                     if desired - self.visible:
                         try:
@@ -254,11 +295,8 @@ def demand_server(base, exchange, identity):
 
         def checkpoint(self):
             if self.watching:
-                from .activity import observe
-                try:
-                    observe(exchange, *self.watching)
-                except (OSError, sqlite3.Error, ValueError, TypeError, KeyError, AttributeError):
-                    logging.getLogger(__name__).warning("File observation unavailable")
+                from .activity import observe_safely
+                observe_safely(exchange, self.watching)
 
         async def recover(self):
             from .paths import resolve_home

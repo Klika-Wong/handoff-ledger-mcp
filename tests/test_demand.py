@@ -152,9 +152,32 @@ class Demand(unittest.TestCase):
             await client.call_tool("task_resume", {"intent":"project memory"})
         async with open_client("other") as (_, names):
             self.assertEqual(names,CORE)
-        async with open_client("codex") as (_, names):
+        async with open_client("codex") as (client, names):
+            self.assertIn("ledger_action", names)
+            # Never refresh this list. Access a different authorized group.
+            result = await client.call_tool("ledger_action", {"tool": "private_recall", "params": {}})
+            self.assertEqual(result.model_dump(by_alias=True)["structuredContent"]["total"], 0)
             self.assertIn("memory_search",names)
             self.assertNotIn("private_recall",names)
+
+    def test_frozen_bridge_grants(self):
+        s = self.server()
+        with self.assertRaises(Exception):
+            call(s, "ledger_action", tool="task_claim", params={})
+        s.bridge = True
+        self.assertIn("private_recall", call(s, "ledger_action")["tools"])
+        self.assertIn("task_id", call(s, "ledger_action", tool="task_get")["parameters"])
+        self.assertEqual(call(s, "ledger_action", tool="private_recall", params={})["total"], 0)
+        with self.assertRaises(Exception):
+            call(s, "ledger_action", tool="task_submit", params={})
+        for target in ("task_handoff", "ledger_action", "unknown"):
+            with self.assertRaises(Exception):
+                call(s, "ledger_action", tool=target, params={})
+        anon = self.server(None)
+        anon.bridge = True
+        self.assertNotIn("private_note", call(anon, "ledger_action")["tools"])
+        with self.assertRaises(Exception):
+            call(anon, "ledger_action", tool="private_note", params={})
 
     def test_hints_expiry_and_concurrent_ack(self):
         from handoff_ledger_mcp.demand import DiscoveryHints

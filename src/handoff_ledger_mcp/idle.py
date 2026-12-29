@@ -1,0 +1,241 @@
+"""Idle stdio connections retain a small controller, never an SDK per dormant chat.
+
+Only the two handshake frames can be replayed. No tool arguments, conversation
+bodies, credentials or transport state are written to disk by this controller.
+"""
+import json
+import os
+from pathlib import Path
+from queue import Empty, Queue
+import subprocess
+import site
+import sys
+from threading import Lock, Thread
+from time import monotonic
+
+IDLE = 60
+CHECK = 45
+_READY = b"LEDGER/1\n"
+_STATE = b"LEDGER/STATE "
+
+
+def _encode(value):
+    return json.dumps(value, separators=(",", ":"), default=str).encode() + b"\n"
+
+
+def _packet(line):
+    try:
+        obj = json.loads(line)
+        if isinstance(obj, dict) and obj.get("jsonrpc") == "2.0":
+            return obj
+    except (ValueError, RecursionError):
+        pass
+    return {}
+
+
+def _worker():
+    # Read a private bootstrap frame before handing the original pipe to the SDK.
+    from .exchange import Exchange
+    config = json.loads(sys.stdin.buffer.readline())
+    exchange = Exchange(**config["project"])
+    from .server import serve
+    sys.stdout.buffer.write(_READY)
+    sys.stdout.buffer.flush()
+    state = {}
+    # SDK 1 closes stdout when leaving stdio_server. Keep a private duplicate.
+    with os.fdopen(os.dup(sys.stdout.fileno()), "wb") as control:
+        serve(exchange, **config["options"], _resume=config["resume"], _save=state)
+        control.write(_STATE + _encode(state))
+
+
+class Link:
+    def __init__(self, exchange, options, output):
+        self.exchange = exchange
+        self.options = options
+        self.output = output
+        self.process = None
+        self.thread = None
+        self.snapshot = None
+        self.hello = self.initialized = None
+        self.handshake_ok = False
+        self.lock = Lock()
+        self.inflight = set()
+        self.pinned = False
+        self.stateless = False
+        self.last = monotonic()
+        self.list_id = None
+        self.catalog = None
+
+    def start(self):
+        # User installs may depend on the original per-user site. Never prepend cwd.
+        code = ("import sys,site;"
+                "site.addsitedir(sys.argv[2]) if sys.argv[2] else None;"
+                "sys.path.insert(0,sys.argv[1]);"
+                "from handoff_ledger_mcp.idle import _worker;_worker()")
+        user_site = site.getusersitepackages() if site.ENABLE_USER_SITE else ""
+        root = str(Path(__file__).resolve().parents[1])
+        proc = self.process = subprocess.Popen(
+            [sys.executable, "-I", "-B", "-c", code, root, user_site if user_site in sys.path else ""],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, close_fds=True,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        ex = self.exchange
+        project = dict(project=str(ex.project), exchange_dir=ex.exchange_dir_name, memory_dir=ex.memory_dir_name)
+        proc.stdin.write(_encode(dict(project=project, options=self.options, resume=self.snapshot)))
+        proc.stdin.flush()
+        if proc.stdout.readline().rstrip() != _READY.rstrip():
+            raise RuntimeError("Ledger worker startup failed")
+        if self.snapshot is not None and self.hello:
+            proc.stdin.write(self.hello)
+            proc.stdin.flush()
+            reply = _packet(proc.stdout.readline())
+            if "result" not in reply or reply.get("id") != _packet(self.hello)["id"]:
+                raise RuntimeError("MCP handshake could not resume")
+            proc.stdin.write(self.initialized)
+            proc.stdin.flush()
+        self.snapshot = None
+        self.thread = Thread(target=self._responses, args=(proc,), daemon=True)
+        self.thread.start()
+
+    def _responses(self, proc):
+        for raw in proc.stdout:
+            if raw.startswith(_STATE):
+                self.snapshot = json.loads(raw[len(_STATE):])
+                return
+            message = _packet(raw)
+            with self.lock:
+                if self.hello is None and "result" in message and "id" in message:
+                    # The newer SDK can accept per-request envelopes with no handshake.
+                    self.stateless = True
+                if message.get("method") == "notifications/tools/list_changed":
+                    self.list_id = self.catalog = None
+                if self.list_id is not None and message.get("id") == self.list_id:
+                    self.list_id = None
+                    result = message.get("result")
+                    if isinstance(result, dict) and len(raw) <= 65536:
+                        self.catalog = result
+                if self.hello and not self.handshake_ok and message.get("id") == self.hello_id:
+                    self.handshake_ok = "result" in message
+                    if not self.handshake_ok:
+                        self.pinned = True
+                if not message or ("method" in message and "id" in message):
+                    self.pinned = True
+                elif "id" in message:
+                    if type(message["id"]) in (int, str):
+                        self.inflight.discard(message["id"])
+                    else:
+                        self.pinned = True
+                    self.last = monotonic()
+            self.output.write(raw)
+            self.output.flush()
+            del raw, message
+
+    def forward(self, raw):
+        message = _packet(raw)
+        method = message.get("method")
+        if (self.initialized and self.handshake_ok and not self.pinned and not self.inflight
+                and type(message.get("id")) in (int, str) and message.get("params") in (None, {})
+                and (method == "ping" or (method == "tools/list" and self.catalog is not None))):
+            self.output.write(_encode(dict(jsonrpc="2.0", id=message["id"],
+                                           result={} if method == "ping" else self.catalog)))
+            self.output.flush()
+            return
+        if self.process is None:
+            self.start()
+        with self.lock:
+            self.last = monotonic()
+            if not message or not isinstance(method, str):
+                self.pinned = True
+            if method == "tools/list" and message.get("params") in (None, {}) and not self.inflight:
+                self.list_id = message.get("id")
+            elif method == "tools/call":
+                self.list_id = self.catalog = None
+            if method == "initialize":
+                if self.hello or self.stateless or len(raw) > 65536 or "id" not in message:
+                    self.pinned = True
+                else:
+                    self.hello = raw
+                    self.hello_id = message["id"]
+            elif method == "notifications/initialized" and self.hello and "id" not in message:
+                if not self.initialized and len(raw) <= 4096:
+                    self.initialized = raw
+            if "id" in message:
+                key = message["id"]
+                if type(key) not in (int, str) or key in self.inflight:
+                    self.pinned = True
+                elif not self.pinned:
+                    self.inflight.add(key)
+        self.process.stdin.write(raw)
+        self.process.stdin.flush()
+
+    def idle(self, seconds=IDLE):
+        with self.lock:
+            ready = (self.initialized and self.handshake_ok) or self.stateless
+            if (not self.process or self.pinned or self.inflight or not ready
+                    or monotonic() - self.last < seconds):
+                return False
+        self.close()
+        if self.snapshot is None:
+            raise RuntimeError("Ledger could not suspend this connection")
+        return True
+
+    def close(self):
+        proc, self.process = self.process, None
+        if proc is None:
+            return
+        try:
+            proc.stdin.close()
+        finally:
+            if self.thread:
+                self.thread.join()
+                self.thread = None
+            proc.stdout.close()
+            if proc.wait():
+                raise RuntimeError("Ledger worker exited unexpectedly")
+
+    def observe(self):
+        if self.snapshot and self.snapshot.get("watching"):
+            from .activity import observe_safely
+            observe_safely(self.exchange, self.snapshot["watching"])
+
+
+def serve(exchange, **options):
+    # A bounded queue applies backpressure. No SDK imports on the idle side.
+    incoming = Queue(maxsize=2)
+
+    def read():
+        try:
+            with os.fdopen(os.dup(sys.stdin.fileno()), "rb") as pipe:
+                for line in pipe:
+                    incoming.put(line)
+                    del line
+        finally:
+            incoming.put(None)
+
+    link = Link(exchange, options, sys.stdout.buffer)
+    Thread(target=read, daemon=True).start()
+    deadline = monotonic() + CHECK
+    try:
+        while True:
+            try:
+                packet = incoming.get(timeout=max(.05, min(5, deadline-monotonic())))
+            except Empty:
+                if link.process and link.process.poll() is not None:
+                    raise RuntimeError("Ledger worker disconnected")
+                link.idle()
+                if monotonic() >= deadline:
+                    link.observe()
+                    deadline = monotonic() + CHECK
+                continue
+            if packet is None:
+                break
+            link.forward(packet)
+            del packet
+            if monotonic() >= deadline:
+                link.idle()
+                link.observe()
+                deadline = monotonic() + CHECK
+    finally:
+        if link.process:
+            link.close()
+        else:
+            link.observe()

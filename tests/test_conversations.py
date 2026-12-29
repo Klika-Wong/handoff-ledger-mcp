@@ -88,6 +88,24 @@ class Conversations(unittest.TestCase):
         self.assertEqual(call(s, "task_resume")["selection"], "choose")
         self.assertEqual(call(s, "task_resume", intent="continue task:b")["task_id"], "b")
 
+    def test_crash_pointer_is_scoped_and_ambiguous_sessions_do_not_guess(self):
+        for topic in ("a", "b"):
+            self.x.task_handoff(topic, topic, files=["sample.py"])
+        first = self.server()
+        call(first, "task_resume", task_id="a")
+        other = build_server(self.x, client="other", profile="standard", home=self.root)
+        self.assertEqual(call(other, "task_resume", intent="继续")["selection"], "choose")
+        self.assertEqual(call(self.server(), "task_resume", intent="继续")["task_id"], "a")
+        call(first, "task_resume", task_id="b")
+        self.assertEqual(call(self.server(), "task_resume", intent="resume")["selection"], "choose")
+
+    def test_changed_revision_invalidates_anchor(self):
+        for topic in ("a", "b"):
+            self.x.task_handoff(topic, topic, files=["sample.py"])
+        call(self.server(), "task_resume", task_id="a")
+        self.x.task_handoff("b", "updated", revision=1, files=["sample.py"])
+        self.assertEqual(call(self.server(), "task_resume", intent="continue")["selection"], "choose")
+
     def test_migration_atomic(self):
         with self.x.connect() as db:
             db.execute("CREATE TABLE marker(value)")

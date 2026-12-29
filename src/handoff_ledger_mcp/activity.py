@@ -2,6 +2,8 @@
 import json
 import sqlite3
 import time
+import unicodedata
+import logging
 
 from . import git_state, receipts
 from .sync import _digest
@@ -83,3 +85,66 @@ def previous_change(exchange, topic, revision):
             WHERE topic=? AND revision=? AND observed>=?""", (topic, revision, int(time.time())-604800)).fetchone()
     if row:
         return dict(changed=row[0], observed=row[1])
+
+
+def observe_safely(exchange, watching):
+    try:
+        observe(exchange, *watching)
+    except (OSError, sqlite3.Error, ValueError, TypeError, KeyError, AttributeError):
+        logging.getLogger(__name__).warning("File observation unavailable")
+
+
+def _catalog(db):
+    # Match only small, wholly informal projects. A new revision invalidates the anchor.
+    if db.execute("SELECT 1 FROM tasks UNION ALL SELECT 1 FROM directions LIMIT 1").fetchone():
+        return None
+    rows = db.execute("SELECT task_id,revision FROM task_handoffs ORDER BY task_id LIMIT 33")
+    topics = dict(rows)
+    return topics if len(topics) <= 32 else None
+
+
+def bookmark(exchange, owner, session, watching):
+    """An advisory pointer, written after successful reads/saves even if the host later crashes."""
+    if not owner:
+        return
+    try:
+        with exchange.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("""CREATE TABLE IF NOT EXISTS session_anchors(
+                session TEXT PRIMARY KEY,owner TEXT,topic TEXT,revision INTEGER,stamp TEXT,expires INTEGER)""")
+            now = int(time.time())
+            db.execute("DELETE FROM session_anchors WHERE expires<=? OR session=?", (now, session))
+            if not watching:
+                return
+            topic, revision = watching
+            catalog = _catalog(db)
+            if not catalog or catalog.get(topic) != revision:
+                return
+            db.execute("INSERT INTO session_anchors VALUES(?,?,?,?,?,?)",
+                       (session, owner, topic, revision, _digest(catalog), now + 86400))
+            db.execute("""DELETE FROM session_anchors WHERE rowid IN
+                       (SELECT rowid FROM session_anchors ORDER BY rowid DESC LIMIT -1 OFFSET 128)""")
+    except (OSError, sqlite3.Error, ValueError):
+        logging.getLogger(__name__).warning("Resume pointer unavailable")
+
+
+def continuation(exchange, owner, ids, intent):
+    # Same key normalization as the workbench native relay. No fuzzy matching.
+    key = " ".join(unicodedata.normalize("NFKC", intent).casefold().split())
+    if not owner or key not in ("继续", "接着做", "continue", "resume", "beginning"):
+        return None
+    try:
+        with exchange.connect() as db:
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_anchors'").fetchone():
+                return None
+            catalog = _catalog(db)
+            if not catalog or set(catalog) != set(ids):
+                return None
+            rows = db.execute("""SELECT DISTINCT topic,revision,stamp FROM session_anchors
+                WHERE owner=? AND expires>? LIMIT 2""", (owner, int(time.time()))).fetchall()
+            if len(rows) == 1:
+                topic, revision, stamp = rows[0]
+                if catalog.get(topic) == revision and stamp == _digest(catalog):
+                    return topic
+    except (OSError, ValueError, sqlite3.Error):
+        return None

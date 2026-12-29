@@ -22,12 +22,12 @@ async def check(project):
         wire = [t.model_dump(mode="json", by_alias=True, exclude_none=True) for t in tools]
         size = len(encoding.encode_ordinary(json.dumps(wire, separators=(",", ":"), ensure_ascii=False)))
         print(list(options), size)
-        assert size <= 900, size
+        assert size <= 760, size
     server = build_server(exchange, client="codex", profile="batch")
     batch = [t.model_dump(mode="json", by_alias=True, exclude_none=True) for t in await server.list_tools()]
     size = len(encoding.encode_ordinary(json.dumps(batch, separators=(",", ":"), ensure_ascii=False)))
     print("batch", size)
-    assert size <= 900, size
+    assert size <= 760, size
 
 
 if __name__ == "__main__":

@@ -157,7 +157,7 @@ args = ["handoff-ledger-mcp", "serve", "--agent", "codex"]
 | **Token 效率与证据复用** | 源码未变免重传回执（`held_excerpt_sha256`）、带显式过期标记（`evidence_recheck`）与多文件依赖的共享结论、超长上下文按需补读、任务级共享 Token 预算（`hl usage`） | `context_window` · `context_share` · `hl usage` |
 | **多端协作与后台运维** | 2–6 成员自由组队、独立 JSON 产物验证、可选用户级后台常驻（`hl service`）、跨设备离线交接包 | `hl team` · `hl team-verifier` · `hl service` · `hl offline` |
 
-0.7.0 的普通连接、团队和独立实例先公布四个常用工具，再根据任务加载相关工具。具体权限由连接身份决定。详见[按需加载](docs/auto-session.md)，工具定义见 [server.py](src/handoff_ledger_mcp/server.py)。
+0.8.0 的普通连接、团队和独立实例先公布四个常用工具，再根据任务加载相关工具。具体权限由连接身份决定。详见[按需加载](docs/auto-session.md)，工具定义见 [server.py](src/handoff_ledger_mcp/server.py)。
 
 ## 交接时怎样发现摘要过时
 

@@ -33,6 +33,7 @@ def compact_declaration(fn):
 class AutoSession:
     def __init__(self, exchange):
         self.exchange = exchange
+        self.owner = None
         self.last = OrderedDict()
         self.lock = Lock()
 
@@ -62,8 +63,8 @@ class AutoSession:
                 ORDER BY 1 LIMIT 33""").fetchall()
         ids = [r[0] for r in rows]
         if 1 < len(ids) <= 32:
-            from .activity import match
-            selected = match(self.exchange, ids, intent)
+            from .activity import continuation, match
+            selected = match(self.exchange, ids, intent) or continuation(self.exchange, self.owner, ids, intent)
             if selected:
                 ids = [selected]
         return dict(selection=selection(ids), tasks=ids[:32], more=len(ids)>32)
@@ -76,7 +77,7 @@ class AutoSession:
                             remaining_chars: StrictInt | None = None, since_revision: StrictInt | None = None,
                             after_seq: StrictInt | None = None, context_usage: dict[str, StrictInt] | None = None,
                             previous: dict[str, str] | None = None) -> dict[str, Any]:
-                """Resume the sole or named task. Pass the current goal as intent for related tools. adaptive=false gets full text."""
+                """Resume by ID or intent. adaptive=false for full text."""
                 if task_id is None:
                     choice = self.choices(intent)
                     if choice["selection"] != "unique":

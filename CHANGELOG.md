@@ -1,5 +1,12 @@
 # Changelog · 版本记录
 
+## Handoff Ledger MCP 0.8.0
+
+- 默认 stdio 连接空闲时释放 SDK 工作进程，保留连接与读取指纹。Idle workers release the SDK and resume without replaying tool calls.
+- 中断后可以按身份及当前版本接续唯一的普通话题。Named clients can recover an unambiguous topic with fresh verification.
+- 客户端忽略工具目录更新后，在后续连接提供独立的兼容工具。Frozen catalogs gain a separate write-capable tool on reconnect. Explicit tool restrictions stay in force.
+- 默认工具目录测试上限收紧到 760 Token。The default catalog budget is now 760 tokens.
+
 ## Handoff Ledger MCP 0.7.0
 
 - 普通及绑定连接按需加载工具，Codex 固定批处理只注册授权的三项。Fresh connections advertise four tools, with a separate three-tool Codex batch grant.

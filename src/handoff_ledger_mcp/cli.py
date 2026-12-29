@@ -673,7 +673,10 @@ def build_parser() -> argparse.ArgumentParser:
 
 def serve(*args, **kwargs):
     """Keep the CLI entry point available without loading the SDK for local commands."""
-    from .server import serve as start_server
+    if kwargs.get("profile") is None and __package__ + ".server" not in sys.modules and sys.stdin is sys.__stdin__:
+        from .idle import serve as start_server
+    else:
+        from .server import serve as start_server
     return start_server(*args, **kwargs)
 
 

@@ -158,7 +158,7 @@ Expect `demo.py` under `changed`.
 | **Token & evidence efficiency** | Unchanged-excerpt receipts (`held_excerpt_sha256`), multi-source shared findings with explicit stale `evidence_recheck`, on-demand omitted-context paging, and shared task token budgets (`hl usage`) | `context_window` · `context_share` · `hl usage` |
 | **Peer projects & background ops** | Configurable 2–6 peer rosters, read-only JSON artifact verification, opt-in background service (`hl service`), and cross-device offline bundles | `hl team` · `hl team-verifier` · `hl service` · `hl offline` |
 
-0.7.0 starts ordinary and bound sessions with four tools and loads related tools on demand within the connected identity’s permissions. See [automatic discovery](https://github.com/Klika-Wong/handoff-ledger-mcp/blob/main/docs/auto-session.md) and [server.py](https://github.com/Klika-Wong/handoff-ledger-mcp/blob/main/src/handoff_ledger_mcp/server.py).
+0.8.0 starts ordinary and bound sessions with four tools and loads related tools on demand within the connected identity’s permissions. See [automatic discovery](https://github.com/Klika-Wong/handoff-ledger-mcp/blob/main/docs/auto-session.md) and [server.py](https://github.com/Klika-Wong/handoff-ledger-mcp/blob/main/src/handoff_ledger_mcp/server.py).
 
 ## How a stale note gets caught
 
