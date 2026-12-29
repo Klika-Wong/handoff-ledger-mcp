@@ -1121,6 +1121,7 @@ def serve(
     profile: str | None = None,
     _resume=None,
     _save=None,
+    _streams=None,
 ) -> None:
     """Choose the startup catalog without changing explicit access restrictions."""
     if profile is None:
@@ -1135,6 +1136,10 @@ def serve(
         if _resume is not None:
             server.recover_on_connect = False
             server.restore(_resume)
-    server.run(transport="stdio")
+    if _streams is None:
+        server.run(transport="stdio")
+    else:
+        import asyncio
+        asyncio.run(server.run_stdio_async(stdin=_streams, stdout=_streams))
     if _save is not None and profile == "standard":
         _save.update(server.freeze())

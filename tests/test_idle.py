@@ -77,6 +77,61 @@ class Dormant(unittest.TestCase):
         self.link.observe()
         self.assertIn("handoff_files_changed", self.call("task_resume")["warnings"])
 
+    def test_shared_process_independent_connections(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from handoff_ledger_mcp.runtime import Channel
+
+        other = Dormant()
+        other.setUp()
+        self.addCleanup(other.doCleanups)
+        other.link.exchange = self.ex
+        other.link.options.update(instance="second", private_home=str(self.root / "scratch"))
+        # Equal JSON-RPC ids on concurrent connections must not cross streams.
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            list(pool.map(lambda session: session.start(), [self, other]))
+            for link in self.link, other.link:
+                self.assertIsInstance(link.process, Channel)
+            pid = self.link.process.pid
+            self.assertEqual(pid, other.link.process.pid)
+            self.call("task_resume", intent="private notes")
+            self.assertIn("private_note", {t["name"] for t in self.send("tools/list", {})["tools"]})
+            self.assertEqual(len(other.send("tools/list", {})["tools"]), 4)
+            other.call("task_resume", intent="private notes")
+            other.send("tools/list", {})
+            self.call("private_note", title="alpha", body="only-in-first")
+            other.call("private_note", title="beta", body="only-in-second")
+            left, right = list(pool.map(lambda s: str(s.call("private_recall")), [self, other]))
+            self.assertIn("only-in-first", left)
+            self.assertNotIn("only-in-first", right)
+            self.assertNotIn("only-in-second", left)
+            self.assertIn("only-in-second", right)
+            self.assertTrue(self.link.idle(0))
+            self.assertIn("only-in-first", str(self.call("private_recall")))
+            self.assertEqual(self.link.process.pid, pid)
+            self.link.close()
+            self.assertIn("only-in-second", str(other.call("private_recall")))
+            self.assertEqual(other.link.process.pid, pid)
+
+    def test_fallback_if_no_private_runtime(self):
+        from unittest.mock import patch
+        from handoff_ledger_mcp.runtime import Channel
+        with patch("handoff_ledger_mcp.runtime._directory", side_effect=PermissionError):
+            self.start()
+            self.assertNotIsInstance(self.link.process, Channel)
+            self.call("task_resume")
+
+    def test_scope_separates_projects_and_settings(self):
+        import os
+        from unittest.mock import patch
+        from handoff_ledger_mcp.runtime import _scope, _environment
+        first = _scope({"project": "a"})
+        self.assertNotEqual(first, _scope({"project": "b"}))
+        with patch.dict(os.environ, CODEX_THREAD_ID="other", CODEX_SESSION_ID="chat"):
+            self.assertEqual(first, _scope({"project": "a"}))
+            self.assertNotIn("CODEX_THREAD_ID", _environment())
+        with patch.dict(os.environ, HANDOFF_LEDGER_HOME=str(self.root)):
+            self.assertNotEqual(first, _scope({"project": "a"}))
+
     def test_no_idle_while_busy(self):
         self.start()
         self.link.inflight.add(77)

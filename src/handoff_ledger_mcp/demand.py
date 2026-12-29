@@ -315,7 +315,7 @@ def demand_server(base, exchange, identity):
                 if self.watching:
                     await anyio.to_thread.run_sync(self.checkpoint)
 
-        async def run_stdio_async(self):
+        async def run_stdio_async(self, *, stdin=None, stdout=None):
             from mcp.server.lowlevel.server import NotificationOptions
             from mcp.server.stdio import stdio_server
             low = getattr(self, "_lowlevel_server", None) or self._mcp_server
@@ -323,7 +323,7 @@ def demand_server(base, exchange, identity):
                 notification_options=NotificationOptions(tools_changed=True))
             import anyio
             try:
-                async with stdio_server() as streams, anyio.create_task_group() as tasks:
+                async with stdio_server(stdin, stdout) as streams, anyio.create_task_group() as tasks:
                     tasks.start_soon(self.watch)
                     if self.recover_on_connect:
                         tasks.start_soon(self.recover)
