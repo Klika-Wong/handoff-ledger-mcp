@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 import sqlite3
 import sys
-from .launcher import base_parser, add_serve, connection_options, run_server
+from .launcher import idle_option, base_parser, add_serve, connection_options, run_server
 
 from . import checkpoints
 from .agent_memory import binding, pool_directories
@@ -49,6 +49,7 @@ def _config_snippet(
     archive_task: str | None = None,
     isolated_instance: bool = False,
     profile: str | None = None,
+    idle_seconds: int | None = None,
 ) -> dict | str:
     binding(agent, instance, archive_task)
     command = sys.executable if installed else "uvx"
@@ -62,6 +63,8 @@ def _config_snippet(
     if home:
         args += ["--home", home]
     args += ["serve", "--agent", agent]
+    if idle_seconds is not None:
+        args += ["--idle-seconds", str(idle_seconds)]
     if codex_batch:
         if profile not in (None, "full"):
             raise ConnectorError("--codex-batch requires task proposals")
@@ -479,6 +482,7 @@ def build_parser() -> argparse.ArgumentParser:
     setup.add_argument("client_format", metavar="CLIENT", choices=clients, help=", ".join(clients))
     setup.set_defaults(installed=True, codex_batch=False, profile=None, archive_task=None,
                        instance=None, isolated_instance=False)
+    idle_option(setup)
     setup.add_argument("--check", action="store_true", help="Test disposable stdio connections before printing")
     setup.add_argument("--agent", help="Distinct identity for this connection (defaults to client name)")
 
@@ -635,6 +639,7 @@ def serve(*args, **kwargs):
     if kwargs.get("profile") is None and __package__ + ".server" not in sys.modules and sys.stdin is sys.__stdin__:
         from .idle import serve as start_server
     else:
+        kwargs.pop("idle_seconds", None)
         from .server import serve as start_server
     return start_server(*args, **kwargs)
 
@@ -698,6 +703,7 @@ def main(argv: list[str] | None = None) -> int:
                 isolated_instance=args.isolated_instance,
                 profile=args.profile,
                 archive_task=args.archive_task,
+                idle_seconds=getattr(args, "idle_seconds", None),
             )
             if args.command == "setup" and args.check:
                 from .doctor import diagnose

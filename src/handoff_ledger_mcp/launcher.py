@@ -43,6 +43,16 @@ def base_parser():
     return parser, sub
 
 
+def idle_option(command):
+    def duration(text):
+        seconds = int(text)
+        if not 15 <= seconds <= 900:
+            raise argparse.ArgumentTypeError("choose 15 to 900 seconds")
+        return seconds
+    command.add_argument("--idle-seconds", type=duration, metavar="N",
+                         help="Release an idle stdio worker after N seconds (15-900, default 60)")
+
+
 def add_serve(sub):
     p_serve = sub.add_parser("serve", help="Run the stdio MCP server for an AI coding client")
     p_serve.add_argument(
@@ -52,6 +62,7 @@ def add_serve(sub):
     )
     p_serve.add_argument("--team-peer", help="Frozen roster peer ID; requires a supported --agent, no instance")
 
+    idle_option(p_serve)
     connection_options(p_serve)
 
 
@@ -70,6 +81,10 @@ def run_server(args, exchange, serve):
     if args.team_peer is not None and (args.isolated_instance or args.instance):
         raise ValueError("team-peer does not use instance partitions")
     options = {"profile": args.profile} if args.profile is not None else {}
+    if args.idle_seconds is not None:
+        if args.profile is not None:
+            raise ValueError("--idle-seconds requires the default stdio profile")
+        options["idle_seconds"] = args.idle_seconds
     if args.isolated_instance:
         with TemporaryDirectory(prefix="ledger-worker-") as private_home:
             serve(exchange, client=args.agent, home=args.home, **options,

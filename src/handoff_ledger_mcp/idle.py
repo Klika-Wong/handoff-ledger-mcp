@@ -241,7 +241,7 @@ class Link:
             observe_safely(self.exchange, self.snapshot["watching"])
 
 
-def serve(exchange, **options):
+def serve(exchange, *, idle_seconds=IDLE, **options):
     # A bounded queue applies backpressure. No SDK imports on the idle side.
     incoming = Queue(maxsize=2)
 
@@ -264,7 +264,7 @@ def serve(exchange, **options):
             except Empty:
                 if link.process and link.process.poll() is not None:
                     raise RuntimeError("Ledger worker disconnected")
-                link.idle()
+                link.idle(idle_seconds)
                 if monotonic() >= deadline:
                     link.observe()
                     deadline = monotonic() + CHECK
@@ -274,7 +274,7 @@ def serve(exchange, **options):
             link.forward(packet)
             del packet
             if monotonic() >= deadline:
-                link.idle()
+                link.idle(idle_seconds)
                 link.observe()
                 deadline = monotonic() + CHECK
     finally:
