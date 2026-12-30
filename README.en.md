@@ -126,11 +126,10 @@ args = ["handoff-ledger-mcp", "serve", "--agent", "codex"]
 ```json
 {
   "mcp": {
-    "servers": {
-      "handoff-ledger": {
-        "type": "local",
-        "command": ["uvx", "handoff-ledger-mcp", "serve", "--agent", "opencode"]
-      }
+    "handoff-ledger": {
+      "type": "local",
+      "command": ["uvx", "handoff-ledger-mcp", "serve", "--agent", "opencode"],
+      "enabled": true
     }
   }
 }
