@@ -1,0 +1,47 @@
+name: OpenCode native discovery
+on:
+  push:
+    branches: [codex/opencode-qa-1230]
+permissions:
+  contents: read
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    env:
+      PYTHONUTF8: '1'
+      OPENCODE_DISABLE_AUTOUPDATE: 'true'
+      OPENCODE_DISABLE_MODELS_FETCH: 'true'
+      OPENCODE_DISABLE_DEFAULT_PLUGINS: 'true'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: abacc539379b31a8146ffc8f0d45740665e5fc62
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: python -m pip install -q .
+      - run: npm install -g @opencode/cli@2.4.2 --no-audit --no-fund
+      - shell: bash
+        run: |
+          opencode --version
+          cd "$RUNNER_TEMP"
+          mkdir project
+          cd project
+          git init -q
+          git -c user.name=Fixture -c user.email=test@example.invalid commit -q --allow-empty -m "Disposable project"
+          python -m handoff_ledger_mcp --project . setup opencode > opencode.json
+          opencode mcp list --standalone | tee project.log
+          opencode mcp list | tee service.log
+          mkdir -p "$HOME/.config/opencode"
+          mv opencode.json "$HOME/.config/opencode/"
+          opencode mcp list --standalone | tee global.log
+          grep -i 'handoff-ledger' project.log service.log global.log
