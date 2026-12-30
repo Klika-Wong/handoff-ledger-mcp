@@ -4,7 +4,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stdout, redirect_stderr
 from pathlib import Path
 
 from handoff_ledger_mcp import cli
@@ -38,6 +38,23 @@ class OpenCodeConfigCompatibility(unittest.TestCase):
             self.assertEqual(cli.main(["config", "--installed", "--format", "opencode-v1"]), 0)
         self.assertEqual(json.loads(explicit.getvalue())["mcp"]["handoff-ledger"],
                          dict(config["mcp"]["servers"]["handoff-ledger"], enabled=True))
+
+    def test_setup_version_and_handshake_are_independent(self):
+        def config(*args):
+            with redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(cli.main(["setup", *args]), 0)
+            return json.loads(out.getvalue())["mcp"]
+
+        current = config("opencode")
+        self.assertEqual(current, config("opencode-v2"))
+        expected = current["servers"]["handoff-ledger"]
+        self.assertEqual(config("opencode-v1"), {"handoff-ledger": dict(expected, enabled=True)})
+        self.assertEqual(config("opencode", "--opencode-legacy")["servers"]["handoff-ledger"],
+                         dict(expected, protocol="legacy"))
+        for client in ("opencode-v1", "cursor"):
+            with redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()):
+                self.assertNotEqual(cli.main(["setup", client, "--opencode-legacy"]), 0)
+                self.assertEqual(out.getvalue(), "")
 
     def test_installed_command_is_stdio_ready(self):
         config = cli._config_snippet(

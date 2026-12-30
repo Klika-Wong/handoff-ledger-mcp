@@ -479,7 +479,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     setup = sub.add_parser("setup", help="Print a ready-to-paste client configuration using this installation")
     clients = ("claude-code", "cursor", "codex", "opencode", "gemini-cli")
-    setup.add_argument("client_format", metavar="CLIENT", choices=clients, help=", ".join(clients))
+    setup_clients = (*clients, "opencode-v1", "opencode-v2")
+    setup.add_argument("client_format", metavar="CLIENT", choices=setup_clients, help=", ".join(setup_clients))
+    setup.add_argument("--opencode-legacy", action="store_true",
+                       help="OpenCode 2 only: skip protocol probing for a classic MCP server (SDK 1.x)")
     setup.set_defaults(installed=True, codex_batch=False, profile=None, archive_task=None,
                        instance=None, isolated_instance=False)
     idle_option(setup)
@@ -689,6 +692,9 @@ def main(argv: list[str] | None = None) -> int:
             fmt = args.client_format
             if args.command == "setup" and fmt == "opencode":
                 fmt = "opencode-v2"
+            legacy = getattr(args, "opencode_legacy", False)
+            if legacy and fmt != "opencode-v2":
+                raise ConnectorError("--opencode-legacy requires setup opencode or opencode-v2")
             default_agent = {"generic": "claude-code", "opencode-v1": "opencode", "opencode-v2": "opencode"}.get(fmt, fmt)
             snippet = _config_snippet(
                 pinned_project,
@@ -705,6 +711,8 @@ def main(argv: list[str] | None = None) -> int:
                 archive_task=args.archive_task,
                 idle_seconds=getattr(args, "idle_seconds", None),
             )
+            if legacy:
+                snippet["mcp"]["servers"]["handoff-ledger"]["protocol"] = "legacy"
             if args.command == "setup" and args.check:
                 from .doctor import diagnose
                 if not diagnose(args.project, args.exchange_dir, args.memory_dir)["ok"]:
