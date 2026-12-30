@@ -36,7 +36,18 @@ jobs:
       - name: Active and idle memory, cold and warm responses
         run: |
           cd "$RUNNER_TEMP/cases"
-          "$RUNNER_TEMP/venv-current/bin/python" tools/multichat_probe.py "$RUNNER_TEMP/venv-base/bin/python" "$RUNNER_TEMP/venv-current/bin/python" --launch --cycles 20
+          "$RUNNER_TEMP/venv-current/bin/python" -u - <<'PY'
+          import sys,json,os
+          from pathlib import Path
+          sys.path.insert(0,'tools')
+          from multichat_probe import launch_times,measure
+          for i in range(4):
+              for label in (('base','current') if i%2==0 else ('current','base')):
+                  exe=Path(os.environ['RUNNER_TEMP'])/('venv-'+label)/'bin/python'
+                  print(json.dumps(dict(build=label,block=i,**launch_times(exe,5))))
+                  for count,cycles in [(1,0),(1,5),(2,5)]:
+                      print(json.dumps(dict(build=label,block=i,**measure(exe,count,cycles))))
+          PY
       - name: Verify installed setup from outside the checkout
         if: success() || failure()
         run: |
