@@ -89,16 +89,12 @@ def _config_snippet(
             f"args = [{quoted_args}]\n"
             f"{permissions}"
         )
-    if client_format == "opencode":
-        return {
-            "mcp": {
-                "handoff-ledger": {
-                    "type": "local",
-                    "command": [command, *args],
-                    "enabled": True,
-                }
-            }
-        }
+    if client_format in ("opencode", "opencode-v2"):
+        local = {"type": "local", "command": [command, *args]}
+        if client_format == "opencode-v2":
+            return {"mcp": {"servers": {"handoff-ledger": local}}}
+        # Preserve the original config --format opencode contract for V1.
+        return {"mcp": {"handoff-ledger": {**local, "enabled": True}}}
     return {
         "mcpServers": {
             "handoff-ledger": {
@@ -503,9 +499,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_config.add_argument(
         "--format",
         dest="client_format",
-        choices=[*clients, "generic"],
+        choices=[*clients, "opencode-v2", "generic"],
         default="claude-code",
-        help="Client configuration format (default: claude-code)",
+        help="Client configuration format (opencode for V1, opencode-v2 for V2)",
     )
 
     sub.add_parser("status", help="List active handoff threads and formal tasks for the bound project")
@@ -685,10 +681,14 @@ def main(argv: list[str] | None = None) -> int:
             )
             if args.codex_batch and args.client_format != "codex":
                 raise ConnectorError("--codex-batch requires --format codex")
+            fmt = args.client_format
+            if args.command == "setup" and fmt == "opencode":
+                fmt = "opencode-v2"
+            default_agent = {"generic": "claude-code", "opencode-v2": "opencode"}.get(fmt, fmt)
             snippet = _config_snippet(
                 pinned_project,
-                args.agent or ("claude-code" if args.client_format == "generic" else args.client_format),
-                args.client_format,
+                args.agent or default_agent,
+                fmt,
                 exchange_dir=args.exchange_dir,
                 memory_dir=args.memory_dir,
                 home=args.home,

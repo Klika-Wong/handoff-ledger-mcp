@@ -78,7 +78,7 @@ Codex / Cursor (MCP)┘                    ▲
 
 ## 一分钟接入
 
-已有独立安装时，运行 `hl setup codex --check`。它先在临时项目测试两个本地 MCP 进程，成功后只向标准输出写出配置，不修改客户端文件。可将 `codex` 换成 `claude-code`、`cursor`、`opencode` 或 `gemini-cli`。见[安装与双端验证](README.zh-CN.md#安装后生成配置)。
+已有独立安装时，运行 `hl setup codex --check`。它先在临时项目测试两个本地 MCP 进程，成功后只向标准输出写出配置，不修改客户端文件。可将 `codex` 换成 `claude-code`、`cursor`、`opencode` 或 `gemini-cli`。见[安装与双端验证](docs/setup.zh-CN.md)。
 
 已安装 [uv](https://docs.astral.sh/uv/) 时，复制两行即可，`uvx` 会从 PyPI 拉取最新版本：
 
@@ -120,15 +120,16 @@ command = "uvx"
 args = ["handoff-ledger-mcp", "serve", "--agent", "codex"]
 ```
 
-**OpenCode**：
+**OpenCode 2**：
 
 ```json
 {
   "mcp": {
-    "handoff-ledger": {
-      "type": "local",
-      "command": ["uvx", "handoff-ledger-mcp", "serve", "--agent", "opencode"],
-      "enabled": true
+    "servers": {
+      "handoff-ledger": {
+        "type": "local",
+        "command": ["uvx", "handoff-ledger-mcp", "serve", "--agent", "opencode"]
+      }
     }
   }
 }

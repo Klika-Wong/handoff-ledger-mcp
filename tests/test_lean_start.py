@@ -56,9 +56,24 @@ raise SystemExit(launcher.main(['--project',sys.argv[1],'serve','--agent','probe
                 out = io.StringIO()
                 with redirect_stdout(out):
                     self.assertEqual(launcher.main(["--project", tmp, "setup", fmt]), 0)
-                expected = cli._config_snippet(Path(tmp).resolve(), fmt, fmt, installed=True)
+                client = "opencode-v2" if fmt == "opencode" else fmt
+                expected = cli._config_snippet(Path(tmp).resolve(), fmt, client, installed=True)
                 self.assertEqual(out.getvalue() if fmt == "codex" else json.loads(out.getvalue()), expected)
             self.assertEqual(list(Path(tmp).iterdir()), [])
+
+    def test_opencode_v2_schema_and_v1_compatibility(self):
+        def config(*argv):
+            with redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(launcher.main(list(argv)), 0)
+            return json.loads(out.getvalue())["mcp"]
+
+        expected = {"type": "local", "command": [
+            sys.executable, "-m", "handoff_ledger_mcp", "serve", "--agent", "opencode"]}
+        v2 = {"servers": {"handoff-ledger": expected}}
+        self.assertEqual(config("setup", "opencode"), v2)
+        self.assertEqual(config("config", "--installed", "--format", "opencode-v2"), v2)
+        self.assertEqual(config("config", "--installed", "--format", "opencode"),
+                         {"handoff-ledger": dict(expected, enabled=True)})
 
     def test_failed_preflight_has_no_partial_configuration(self):
         out = io.StringIO()
