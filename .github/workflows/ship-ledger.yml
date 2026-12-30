@@ -1,0 +1,104 @@
+name: Release Ledger rc.3
+on:
+  push:
+    branches: [codex/publish-ledger-rc3]
+permissions:
+  contents: write
+jobs:
+  publish:
+    if: github.repository == 'Klika-Wong/handoff-ledger-mcp' && github.ref == 'refs/heads/codex/publish-ledger-rc3'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      TARGET: 3ba595b58d688198f7c1f1731591f8d7eb5be023
+      VERSION: v0.9.0-rc.3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 3ba595b58d688198f7c1f1731591f8d7eb5be023
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Check release metadata, build distributions and test the installed wheel
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$TARGET"
+          test "$(git rev-parse HEAD^{tree})" = "9ac28f4c15d9071f06cc463c4ac49031802cc496"
+          python - <<'PY'
+          from pathlib import Path
+          import os, tomllib, json
+          project=tomllib.loads(Path("pyproject.toml").read_text())["project"]
+          server=json.loads(Path("server.json").read_text())
+          assert project["version"] == server["version"] == server["packages"][0]["version"] == os.environ["VERSION"][1:]
+          assert project["name"] == server["packages"][0]["identifier"]
+          assert "mcp-name: "+server["name"]+" " in Path("README.md").read_text()
+          PY
+          python -m pip install -q build twine
+          python -m build
+          python -m twine check --strict dist/*
+          python -m venv "$RUNNER_TEMP/clean"
+          source "$RUNNER_TEMP/clean/bin/activate"
+          python -m pip install -q dist/*.whl mcp==2.4.1
+          python -I -c 'import handoff_ledger_mcp as h,sys;from pathlib import Path;assert h.__version__=="0.9.0-rc.3" and Path(h.__file__).is_relative_to(Path(sys.prefix))'
+          python -m unittest discover -s tests -p 'test_wake_bootstrap.py'
+          python -m unittest discover -s tests -p 'test_opencode_compat.py'
+          hl doctor > /dev/null
+          (cd dist && sha256sum *.whl *.tar.gz > SHA256SUMS.txt)
+      - name: Verify draft before publication
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$TARGET"
+          if gh release view "$VERSION" >/dev/null 2>&1; then exit 1; fi
+          cat > "$RUNNER_TEMP/notes.md" <<'EOF'
+          ## Windows 冷启动与 OpenCode 兼容性
+          
+          - Windows 工作进程并行加载 SDK 的传输依赖。单连接在 Windows Job 内直接启动专用工作进程。嵌入式多连接、身份绑定、空闲释放及业务请求不重放的约束保持不变。
+          - OpenCode 2.4.2 使用 `hl setup opencode`。V2 配置搭配 Python MCP SDK 1.x 时使用 `hl setup opencode --opencode-legacy`。旧版配置使用 `hl setup opencode-v1`。首次列表为空时，在同一后台服务上稍后重试 `opencode mcp list`。
+          - [Windows / Linux 验收](https://github.com/Klika-Wong/handoff-ledger-mcp/actions/runs/52817759986) 覆盖 Python 3.10–3.13、两代 SDK、4 组真实 OpenCode 连接和空闲唤醒。未测试 macOS。真实模型跨客户端接力仍在 [#7](https://github.com/Klika-Wong/handoff-ledger-mcp/issues/7) 招募验证。
+          
+          ## 验收数据
+          
+          从创建 stdio 控制器到首次成功返回 handoff_status。Python 3.12 和 MCP SDK 2.4.1。每个环境交替测试两版各 50 次，P95 取第 48 个排序值，单位为毫秒。
+          
+          | 环境 | rc.2 中位数 | rc.3 中位数 | rc.2 P95 | rc.3 P95 |
+          | --- | ---: | ---: | ---: | ---: |
+          | [Windows 托管机](https://github.com/Klika-Wong/handoff-ledger-mcp/actions/runs/52818089711) | 1172 | 1172 | 1235 | 1204 |
+          | 本机 Windows 11 | 1437 | 1257.5 | 1719 | 1500 |
+          
+          分批测试的结果有波动。以发布前的 [eab90a6](https://github.com/Klika-Wong/handoff-ledger-mcp/commit/eab90a6d02a3ae7915a80a6be46317c7979287af) 为基线、每版各 30 次时，本机 P95 从 1344 升至 1750，托管机从 1219 升至 1235。交替复测用于降低机器负载随时间变化的影响。单机数据不能保证所有设备均能提速。空闲 90 秒后托管机旧进程退出，新进程首次响应耗时 1047 毫秒。
+          
+          ## 安装与回退
+          
+          在新的 Python 3.10–3.13 虚拟环境中下载 wheel 和 SHA256SUMS.txt，校验后执行以下命令。
+          
+          ```sh
+          python -m pip install ./handoff_ledger_mcp-0.9.0rc3-py3-none-any.whl
+          hl doctor
+          ```
+          
+          请保留原环境与项目备份。需要回退时，恢复原客户端命令并切回旧环境。本次仅在 GitHub 发布预览包，不更新 PyPI 稳定版。
+          
+          ## English
+          
+          This GitHub prerelease overlaps Windows worker imports, removes an unnecessary broker hop for single-stdio jobs and adds explicit OpenCode V1/V2 configuration. Verify the downloaded wheel against SHA256SUMS.txt before installing in a fresh virtual environment. Performance varies by host and load. Windows and Linux were tested. Native cross-client model handoff still needs independent verification.
+          EOF
+          gh release create "$VERSION" dist/*.whl dist/*.tar.gz dist/SHA256SUMS.txt --draft --target "$TARGET" --prerelease --title "Handoff Ledger MCP $VERSION · Windows cold start and OpenCode" --notes-file "$RUNNER_TEMP/notes.md"
+          id=$(gh api "repos/$GITHUB_REPOSITORY/releases" --jq '.[] | select(.tag_name == "v0.9.0-rc.3" and .draft == true) | .id')
+          test -n "$id"
+          mkdir verify
+          for file in dist/*.whl dist/*.tar.gz dist/SHA256SUMS.txt; do
+            name=$(basename "$file")
+            aid=$(gh api "repos/$GITHUB_REPOSITORY/releases/$id" | jq -r --arg name "$name" '.assets[] | select(.name == $name) | .id')
+            test -n "$aid"
+            gh api -H "Accept: application/octet-stream" "repos/$GITHUB_REPOSITORY/releases/assets/$aid" > "verify/$name"
+            cmp "$file" "verify/$name"
+          done
+          (cd verify && sha256sum -c SHA256SUMS.txt)
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$id" -F draft=false -F prerelease=true --jq .html_url
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$VERSION" --jq .sha)" = "$TARGET"
+          gh release view "$VERSION" --json url,isDraft,isPrerelease,assets --jq '{url,isDraft,isPrerelease,assets:[.assets[] | {name,size,digest}]}'
