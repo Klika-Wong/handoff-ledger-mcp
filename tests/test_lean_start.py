@@ -56,7 +56,7 @@ raise SystemExit(launcher.main(['--project',sys.argv[1],'serve','--agent','probe
                 out = io.StringIO()
                 with redirect_stdout(out):
                     self.assertEqual(launcher.main(["--project", tmp, "setup", fmt]), 0)
-                client = "opencode-v2" if fmt == "opencode" else fmt
+                client = "opencode-v1" if fmt == "opencode" else fmt
                 expected = cli._config_snippet(Path(tmp).resolve(), fmt, client, installed=True)
                 self.assertEqual(out.getvalue() if fmt == "codex" else json.loads(out.getvalue()), expected)
             self.assertEqual(list(Path(tmp).iterdir()), [])
@@ -69,11 +69,11 @@ raise SystemExit(launcher.main(['--project',sys.argv[1],'serve','--agent','probe
 
         expected = {"type": "local", "command": [
             sys.executable, "-m", "handoff_ledger_mcp", "serve", "--agent", "opencode"]}
+        v1 = {"handoff-ledger": dict(expected, enabled=True)}
         v2 = {"servers": {"handoff-ledger": expected}}
-        self.assertEqual(config("setup", "opencode"), v2)
+        self.assertEqual(config("setup", "opencode"), v1)
         self.assertEqual(config("config", "--installed", "--format", "opencode-v2"), v2)
-        self.assertEqual(config("config", "--installed", "--format", "opencode"),
-                         {"handoff-ledger": dict(expected, enabled=True)})
+        self.assertEqual(config("config", "--installed", "--format", "opencode"), v1)
 
     def test_failed_preflight_has_no_partial_configuration(self):
         out = io.StringIO()
