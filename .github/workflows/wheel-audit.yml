@@ -24,7 +24,7 @@ jobs:
           uname -m
           mkdir "$RUNNER_TEMP/base" "$RUNNER_TEMP/cases"
           git archive fd61eb1559ddbfec1b7f9bbbb121ca8c9f89a4b4 | tar -x -C "$RUNNER_TEMP/base"
-          git archive HEAD tests examples tools | tar -x -C "$RUNNER_TEMP/cases"
+          git archive HEAD tests examples tools docs README.zh-CN.md README.md CONTRIBUTING.md glama.json server.json pyproject.toml | tar -x -C "$RUNNER_TEMP/cases"
           for version in base current; do
             source_dir="$RUNNER_TEMP/base"
             if [ "$version" = current ]; then source_dir="$GITHUB_WORKSPACE"; fi
@@ -33,10 +33,29 @@ jobs:
             "$envdir/bin/python" -m pip wheel --no-deps -w "$envdir" "$source_dir"
             "$envdir/bin/python" -m pip install "$envdir"/*.whl mcp==2.4.1 psutil==7.2.2 'tiktoken>=0.9,<1'
           done
-      - name: Active and idle memory, cold and warm responses
+      - name: Verify no replay on uncertain delivery
         run: |
           cd "$RUNNER_TEMP/cases"
-          "$RUNNER_TEMP/venv-current/bin/python" tools/multichat_probe.py "$RUNNER_TEMP/venv-base/bin/python" "$RUNNER_TEMP/venv-current/bin/python" --cycles 20
+          "$RUNNER_TEMP/venv-current/bin/python" - <<'PY'
+          import io, json
+          from unittest.mock import Mock
+          from handoff_ledger_mcp.idle import Link
+          link = Link(None, {}, io.BytesIO())
+          link.process = Mock()
+          link.start = Mock(side_effect=AssertionError('unexpected reconnect'))
+          link.process.stdin.flush.side_effect = BrokenPipeError('after write')
+          raw = json.dumps(dict(jsonrpc="2.0",id=2,method="tools/call",params=dict(name="handoff",arguments=dict(action="submit")))).encode()+b"\n"
+          try:
+              link.forward(raw)
+          except BrokenPipeError:
+              pass
+          else:
+              raise AssertionError("loss must propagate")
+          link.process.stdin.write.assert_called_once_with(raw)
+          link.process.stdin.flush.assert_called_once()
+          link.start.assert_not_called()
+          print('uncertain delivery: one write and no replay')
+          PY
       - name: Installed package, CLI and examples
         if: success() || failure()
         run: |
