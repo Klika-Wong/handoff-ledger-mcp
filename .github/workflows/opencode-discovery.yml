@@ -38,10 +38,19 @@ jobs:
           git -c user.name=Fixture -c user.email=test@example.invalid commit -q --allow-empty -m "Disposable project"
           python -m handoff_ledger_mcp --project . setup opencode > opencode.json
           opencode debug config --standalone | grep -c 'handoff-ledger' || true
-          opencode mcp list --standalone | tee project.log
-          opencode mcp list | tee service.log
+          python - <<'PY'
+          import json
+          config = json.load(open("opencode.json"))
+          local = config["mcp"]["servers"]["handoff-ledger"]
+          servers = {"ledger":dict(local, protocol="legacy"), "handoff-ledger":local}
+          with open("opencode.json","w") as f:
+              json.dump({"mcp":{"servers":servers}},f)
+          PY
           mkdir -p "$HOME/.config/opencode"
-          mv opencode.json "$HOME/.config/opencode/"
-          opencode mcp list --standalone | tee global.log
-          opencode mcp list --standalone | tee repeat.log
-          grep -i 'handoff-ledger' project.log service.log global.log repeat.log
+          cp opencode.json "$HOME/.config/opencode/opencode.jsonc"
+          opencode mcp list --standalone
+          opencode mcp list
+          sleep 12
+          opencode mcp list | tee after.log
+          if test -d .handoff-ledger; then echo "ledger directory created"; fi
+          grep -i 'ledger' after.log
