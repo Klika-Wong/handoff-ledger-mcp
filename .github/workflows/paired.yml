@@ -1,0 +1,41 @@
+name: Paired Windows cold starts vs released rc.2
+on:
+  push:
+    branches: [codex/ledger-rc3-pairs]
+permissions:
+  contents: read
+jobs:
+  paired:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          path: candidate
+          ref: 3ba595b58d688198f7c1f1731591f8d7eb5be023
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Compare the published wheel with a fresh candidate wheel
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $url='https://github.com/Klika-Wong/handoff-ledger-mcp/releases/download/v0.9.0-rc.2/handoff_ledger_mcp-0.9.0rc2-py3-none-any.whl'
+          $wheel=Split-Path $url -Leaf
+          Invoke-WebRequest -Uri $url -OutFile $wheel
+          if ((Get-FileHash $wheel).Hash -ne '4d2c4e76bcd600d05e8a50462994b7bf666b8a00249f16680bfe956081ce1b31') {throw "old wheel checksum"}
+          python -m venv a
+          python -m venv b
+          a/Scripts/python.exe -m pip install -q $wheel mcp==2.4.1 psutil
+          if ($LASTEXITCODE) {exit $LASTEXITCODE}
+          b/Scripts/python.exe -m pip install -q ./candidate mcp==2.4.1 psutil
+          if ($LASTEXITCODE) {exit $LASTEXITCODE}
+          $env:PYTHONPATH=(Resolve-Path candidate/tools).Path
+          b/Scripts/python.exe paired.py (Resolve-Path a/Scripts/python.exe).Path (Resolve-Path b/Scripts/python.exe).Path paired.jsonl
+          if ($LASTEXITCODE) {exit $LASTEXITCODE}
