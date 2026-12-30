@@ -84,6 +84,30 @@ class Project(unittest.TestCase):
                 thread.join()
                 server.server_close()
 
+    def test_rejected_post_replies_before_waiting_for_the_body(self):
+        server, address = board.create_server(self.ex, memory=True)
+        url = urlsplit(address)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        conn = http.client.HTTPConnection(url.hostname, url.port, timeout=3)
+        try:
+            # Send only the headers. The server must finish the rejection
+            # without waiting for a delayed upload or invoking the editor.
+            with patch.object(layers, "save") as save:
+                conn.putrequest("POST", "/memory")
+                conn.putheader("Content-Type", "application/json")
+                conn.putheader("Content-Length", "128")
+                conn.endheaders()
+                response = conn.getresponse()
+                self.assertEqual(response.status, 403)
+                self.assertEqual(response.read(), b"")
+                save.assert_not_called()
+        finally:
+            conn.close()
+            server.shutdown()
+            thread.join()
+            server.server_close()
+
     def test_large_scope_hashes_only_and_window_budget(self):
         files = [f"unit_{i:03d}.py" for i in range(64)]
         for name in files:
