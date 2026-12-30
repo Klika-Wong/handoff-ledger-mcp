@@ -1,5 +1,11 @@
 # Changelog · 版本记录
 
+## Handoff Ledger MCP 0.9.0-rc.3
+
+- Windows 冷启动和空闲唤醒时并行加载 SDK 的传输依赖。单连接在 Windows Job 中直接创建专属工作进程，嵌入式多连接仍可共享。空闲释放、身份绑定和禁止重放业务请求的约束保持不变。
+- OpenCode 2.4.2 默认使用 V2 配置。可用 `hl setup opencode-v1` 生成旧格式。V2 搭配 MCP Python SDK 1.x 时可使用 `hl setup opencode --opencode-legacy`。首次列表为空时请在同一后台服务上稍后重查。
+- Windows workers overlap transport imports with SDK initialization and avoid an unshareable broker in single-stdio jobs. Explicit OpenCode V1/V2 setup and legacy negotiation are supported. The startup probe records cold, warm and idle-wake timings separately.
+
 ## Handoff Ledger MCP 0.9.0-rc.2
 
 - For short breaks use `hl setup codex --check --idle-seconds 180`. Default 60 seconds, range 15–900. This keeps the SDK resident longer and avoids cold loads during the selected window. Fully suspended workers still need to reload the SDK.
