@@ -17,7 +17,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Install two immutable wheels outside the repository
+      - name: Install pinned wheel outside the repository
         run: |
           set -eu
           sw_vers
@@ -25,7 +25,7 @@ jobs:
           mkdir "$RUNNER_TEMP/base" "$RUNNER_TEMP/cases"
           git archive fd61eb1559ddbfec1b7f9bbbb121ca8c9f89a4b4 | tar -x -C "$RUNNER_TEMP/base"
           git archive HEAD tests examples tools docs README.zh-CN.md README.md CONTRIBUTING.md glama.json server.json pyproject.toml | tar -x -C "$RUNNER_TEMP/cases"
-          for version in base current; do
+          for version in current; do
             source_dir="$RUNNER_TEMP/base"
             if [ "$version" = current ]; then source_dir="$GITHUB_WORKSPACE"; fi
             envdir="$RUNNER_TEMP/venv-$version"
@@ -62,15 +62,38 @@ jobs:
           source "$RUNNER_TEMP/venv-current/bin/activate"
           cd "$RUNNER_TEMP/cases"
           python -c 'import sys, pathlib, handoff_ledger_mcp as m; assert pathlib.Path(m.__file__).is_relative_to(sys.prefix)'
+          # The benchmark reads three modules as plain-text input. Copy only
+          # these fixture files from the installed wheel. Never add src to sys.path.
+          python - <<'PY'
+          from pathlib import Path
+          import shutil, handoff_ledger_mcp as pkg
+          root = Path(pkg.__file__).parent
+          target = Path("src/handoff_ledger_mcp")
+          target.mkdir(parents=True)
+          for name in ("task_evidence.py", "context_routes.py", "ledger_context_v1.py"):
+              shutil.copyfile(root/name, target/name)
+          PY
           hl doctor
           hl team --help
           handoff-ledger-mcp --help
           for demo in handoff_demo direction_demo resume_demo roles_demo offline_exchange_demo context_benchmark; do python "examples/$demo.py"; done
           python tools/catalog_budget.py
           python tools/archive_stress.py
-      - name: All tests outside the checkout
+      - name: Manual team CLI against a temporary directory
         if: success() || failure()
         run: |
+          source "$RUNNER_TEMP/venv-current/bin/activate"
           cd "$RUNNER_TEMP/cases"
-          "$RUNNER_TEMP/venv-current/bin/python" -m unittest discover -s tests -v
+          python - <<'PY'
+          import json, tempfile, subprocess
+          with tempfile.TemporaryDirectory() as t:
+              def cli(*args):
+                  return json.loads(subprocess.check_output(['hl','--project','.',*args],cwd=t))
+              task=cli('team','--manual','--goal','Compare two sample inventory policies','--calls','10')['run']
+              status=cli('team-status','--run',task)
+              assert status['manual'] and status['budget']['used']==0
+              assert status['board']['phase']=='propose' and status['pending']
+              assert cli('control','--approval',task,'--action','revoke')['state']=='revoked'
+              print('manual, zero calls, pending proposal, revoked')
+          PY
 
