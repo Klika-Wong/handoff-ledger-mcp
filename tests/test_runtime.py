@@ -11,6 +11,78 @@ from unittest.mock import patch
 from handoff_ledger_mcp import runtime
 
 
+@unittest.skipUnless(os.name == "nt", "Windows Job Object lifetime")
+class ControllerLifetime(unittest.TestCase):
+    def test_closing_first_client_job_keeps_second_client_alive(self):
+        import subprocess
+        import threading
+        import win32api
+        import win32job
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name).resolve()
+
+        def start(role):
+            proc = subprocess.Popen(
+                [sys.executable, "-m", "handoff_ledger_mcp", "--project", str(root),
+                 "--home", str(root / "notes"), "serve", "--agent", "host", "--instance", role],
+                cwd=root, stdin=subprocess.PIPE, stdout=subprocess.PIPE, encoding="utf-8",
+                env=dict(os.environ, PYTHONUTF8="1"))
+            timer = threading.Timer(45, proc.kill)
+            timer.start()
+
+            def cleanup():
+                timer.cancel()
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait()
+                proc.stdout.close()
+                proc.stdin.close()
+            self.addCleanup(cleanup)
+            return proc
+
+        def request(proc, key, method, **params):
+            frame = dict(jsonrpc="2.0", method=method, params=params)
+            if key is not None:
+                frame["id"] = key
+            proc.stdin.write(json.dumps(frame) + "\n")
+            proc.stdin.flush()
+            while key is not None:
+                line = proc.stdout.readline()
+                self.assertTrue(line, "Client lost its worker")
+                response = json.loads(line)
+                if response.get("id") == key:
+                    self.assertNotIn("error", response)
+                    return response["result"]
+
+        def initialize(proc):
+            request(proc, 1, "initialize", protocolVersion="2025-06-18",
+                    capabilities={}, clientInfo=dict(name="job-test", version="1"))
+            request(proc, None, "notifications/initialized")
+            self.assertTrue(request(proc, 2, "tools/list")["tools"])
+
+        job = win32job.CreateJobObject(None, "")
+        try:
+            kind = win32job.JobObjectExtendedLimitInformation
+            info = win32job.QueryInformationJobObject(job, kind)
+            info["BasicLimitInformation"]["LimitFlags"] |= win32job.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            win32job.SetInformationJobObject(job, kind, info)
+            first = start("first")
+            win32job.AssignProcessToJobObject(job, int(first._handle))
+            initialize(first)
+            second = start("second")
+            initialize(second)
+            first.stdin.close()
+            self.assertEqual(first.wait(timeout=15), 0)
+        finally:
+            win32api.CloseHandle(job)
+        result = request(second, 3, "tools/call", name="handoff_status", arguments={})
+        self.assertEqual(result["structuredContent"]["identity"], "host:second")
+        second.stdin.close()
+        self.assertEqual(second.wait(timeout=15), 0)
+
+
 @unittest.skipIf(os.name == "nt", "Unix socket permissions")
 class Endpoint(unittest.TestCase):
     @unittest.skipUnless(sys.platform == "darwin", "macOS system aliases")

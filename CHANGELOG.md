@@ -1,5 +1,9 @@
 # Changelog · 版本记录
 
+## Unreleased · 尚未发布
+
+- Windows 作业对象内的控制器只在本进程的连接之间共享工作进程，避免一个客户端退出时中断另一个客户端。Windows controllers running inside a Job Object share workers only within that controller, so closing one client cannot reap another client's worker.
+
 ## Handoff Ledger MCP 0.8.0
 
 - 默认 stdio 连接空闲时释放 SDK 工作进程，保留连接与读取指纹。Idle workers release the SDK and resume without replaying tool calls.
