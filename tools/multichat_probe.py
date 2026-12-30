@@ -93,11 +93,13 @@ class Client:
             env.update(SystemRoot=os.environ["SystemRoot"], USERPROFILE=str(root.parent),
                        PATH=os.environ["PATH"], TEMP=str(root.parent), TMP=str(root.parent))
             (root.parent / "AppData" / "Local").mkdir(parents=True, exist_ok=True)
+        started = monotonic()
         self.proc = subprocess.Popen(
             [python, "-c", prelude + CONTROLLER, "serve", "--agent", self.name],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, cwd=root,
             env=env,
         )
+        self.timings = {"spawn_ms": round((monotonic() - started) * 1000, 3)}
         Thread(target=self.pump, daemon=True).start()
 
     def pump(self):
@@ -129,12 +131,20 @@ class Client:
         return self.send(json.dumps(data).encode(), data.get("id"))
 
     def start(self):
+        start = monotonic()
         self.request("initialize", dict(protocolVersion="2025-06-18", capabilities={},
                      clientInfo=dict(name="synthetic", version="1")))
+        self.timings["initialize_ms"] = round((monotonic() - start) * 1000, 3)
         self.request("notifications/initialized", {}, notify=True)
+        catalog_start = monotonic()
         if len(self.request("tools/list", {})["tools"]) != 4:
             raise AssertionError("unexpected initial catalog")
+        self.timings["catalog_ms"] = round((monotonic() - catalog_start) * 1000, 3)
+        tool_start = monotonic()
         self.business()
+        self.timings["first_tool_ms"] = round((monotonic() - tool_start) * 1000, 3)
+        self.timings["spawn_to_first_tool_ms"] = round((monotonic() - start) * 1000, 3)
+        return dict(self.timings)
 
     def business(self):
         result = self.request("tools/call", dict(name="handoff_status", arguments={}))
@@ -255,13 +265,18 @@ def launch_times(python, cycles):
             start = monotonic()
             client = Client(python, root, 0, False)
             stack.callback(client.close)
-            client.start()
-            samples.append(round((monotonic() - start) * 1000, 3))
+            timing = client.start()
+            timing["wall_ms"] = round((monotonic() - start) * 1000, 3)
+            samples.append(timing)
             worker = psutil.Process(client.worker())
             stack.close()
             stopped([worker])
-    return dict(launch=dict(cycles=cycles, median_ms=statistics.median(samples),
-                            p95_ms=sorted(samples)[math.ceil(.95 * cycles)-1], samples_ms=samples))
+    def summary(key):
+        values = [item[key] for item in samples]
+        return {"median_ms": statistics.median(values),
+                "p95_ms": sorted(values)[math.ceil(.95 * len(values))-1]}
+    return dict(launch=dict(cycles=cycles, phases={key: summary(key) for key in samples[0]},
+                            samples=samples))
 
 def warm_times(python, cycles):
     """Measure repeated tool calls without exiting the worker."""
