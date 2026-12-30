@@ -21,11 +21,25 @@ def _environment():
     return {k: v for k, v in os.environ.items() if k not in ephemeral}
 
 
+def _job_owner():
+    """A Windows launcher can reap a complete job when its client exits."""
+    if os.name != "nt":
+        return None
+    import ctypes
+    # A nested job's immediate flags cannot establish the lifetime of
+    # its parents. Only share across controllers known to be outside jobs.
+    in_job = ctypes.c_int()
+    current = ctypes.c_void_p(-1)  # Windows current-process pseudo-handle
+    if ctypes.windll.kernel32.IsProcessInJob(current, None, ctypes.byref(in_job)) and not in_job.value:
+        return None
+    return os.getpid()
+
+
 def _scope(project):
     from . import __version__
     # Include the effective environment (including provider settings), but
     # never serialize it to the broker or write it to the runtime directory.
-    values = [__version__, sys.executable, __file__, os.getcwd(), project,
+    values = [__version__, sys.executable, __file__, os.getcwd(), project, _job_owner(),
               site.ENABLE_USER_SITE, sorted(_environment().items())]
     return hashlib.sha256(_encode(values)).hexdigest()[:32]
 

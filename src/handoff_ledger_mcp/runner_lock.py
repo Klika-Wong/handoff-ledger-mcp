@@ -52,19 +52,18 @@ def _exclusive_runner_lock(lock_path: Path):
     """Kernel-backed single-worker lock. Released automatically on crash or host reboot."""
     _unlinked(lock_path)
     lock_path.parent.mkdir(parents=True, exist_ok=True)
-    if not lock_path.exists():
-        lock_path.write_bytes(b"0")
-    handle = lock_path.open("r+b")
-    try:
-        if handle.seek(0, os.SEEK_END) == 0:
-            handle.write(b"0")
-            handle.flush()
+    # Never truncate a gate created by another contender. Both flock and
+    # Windows byte-range locks can claim the first byte before it exists.
+    with lock_path.open("a+b") as handle:
         if not _try_lock_handle(handle):
             raise ValueError("service worker is already running")
-        yield handle
-    finally:
-        _unlock_handle(handle)
-        handle.close()
+        try:
+            if handle.seek(0, os.SEEK_END) == 0:
+                handle.write(b"0")
+                handle.flush()
+            yield handle
+        finally:
+            _unlock_handle(handle)
 
 
 def _is_locked(lock_path: Path) -> bool:
@@ -75,9 +74,6 @@ def _is_locked(lock_path: Path) -> bool:
     except OSError:
         return True
     try:
-        if handle.seek(0, os.SEEK_END) == 0:
-            handle.write(b"0")
-            handle.flush()
         acquired = _try_lock_handle(handle)
         if acquired:
             _unlock_handle(handle)
