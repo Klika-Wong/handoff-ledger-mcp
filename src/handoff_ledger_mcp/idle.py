@@ -48,10 +48,10 @@ class _WorkerPipe:
 
 def _worker():
     # Read a private bootstrap frame before handing the original pipe to the SDK.
-    from .exchange import Exchange
+    from .runtime import _load_worker
+    Exchange, serve = _load_worker()
     config = json.loads(sys.stdin.buffer.readline())
     exchange = Exchange(**config["project"])
-    from .server import serve
     sys.stdout.buffer.write(_READY)
     sys.stdout.buffer.flush()
     state = {}
@@ -241,7 +241,7 @@ class Link:
             observe_safely(self.exchange, self.snapshot["watching"])
 
 
-def serve(exchange, **options):
+def serve(exchange, *, idle_seconds=IDLE, **options):
     # A bounded queue applies backpressure. No SDK imports on the idle side.
     incoming = Queue(maxsize=2)
 
@@ -264,7 +264,7 @@ def serve(exchange, **options):
             except Empty:
                 if link.process and link.process.poll() is not None:
                     raise RuntimeError("Ledger worker disconnected")
-                link.idle()
+                link.idle(idle_seconds)
                 if monotonic() >= deadline:
                     link.observe()
                     deadline = monotonic() + CHECK
@@ -274,7 +274,7 @@ def serve(exchange, **options):
             link.forward(packet)
             del packet
             if monotonic() >= deadline:
-                link.idle()
+                link.idle(idle_seconds)
                 link.observe()
                 deadline = monotonic() + CHECK
     finally:

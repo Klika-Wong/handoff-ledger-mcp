@@ -44,6 +44,7 @@ jobs:
           path: dist/
 
   publish:
+    if: github.event.release.prerelease == false
     needs: build
     runs-on: ubuntu-latest
     permissions:

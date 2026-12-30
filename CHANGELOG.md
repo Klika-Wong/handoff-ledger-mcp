@@ -1,6 +1,14 @@
 # Changelog · 版本记录
 
-## Unreleased · 尚未发布
+## Handoff Ledger MCP 0.9.0-rc.2
+
+- For short breaks use `hl setup codex --check --idle-seconds 180`. Default 60 seconds, range 15–900. This keeps the SDK resident longer and avoids cold loads during the selected window. Fully suspended workers still need to reload the SDK.
+
+- 唤醒时推迟加载未使用的工具模块，工作进程仅在首次导入 SDK 时暂停循环垃圾回收。失败时恢复原设置。保留独立连接、空闲释放和禁止重放业务请求的行为。
+- 新增 `hl setup CLIENT --check`，支持 Codex、Claude Code、Cursor、Gemini CLI 和 OpenCode 2，保留 OpenCode 1 的原配置格式。
+- The worker defers unused imports and batches startup allocations. Configuration checks use disposable connections. Native verification and latency measurements are reported separately.
+
+## Handoff Ledger MCP 0.9.0-rc.1
 
 - Windows 作业对象内的控制器只在本进程的连接之间共享工作进程，避免一个客户端退出时中断另一个客户端。Windows controllers running inside a Job Object share workers only within that controller, so closing one client cannot reap another client's worker.
 

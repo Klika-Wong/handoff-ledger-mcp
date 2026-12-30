@@ -10,6 +10,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from threading import Event
 import time
 import unittest
 from unittest.mock import patch
@@ -315,11 +316,24 @@ class TestCustomVerifiers(unittest.TestCase):
             self.ex, self.run_id, "a", "slow-check",
             work["version"], work["digest"], timeout=5, home=self.home,
         )
-        with ThreadPoolExecutor(1) as pool:
-            job = pool.submit(verifier.run, self.ex, r_revoke["id"], home=self.home)
-            time.sleep(0.3)
-            verifier.control(Exchange(self.root), r_revoke["id"], "revoke")
-            res_revoke = job.result(timeout=5)
+        def during_run(receipt, change):
+            # Synchronize on this verifier's real process, not elapsed runner time.
+            started = Event()
+            spawn = verifier._spawn_custom
+
+            def signal(*args, **kwargs):
+                proc = spawn(*args, **kwargs)
+                started.set()
+                return proc
+
+            with patch.object(verifier, "_spawn_custom", signal), ThreadPoolExecutor(1) as pool:
+                job = pool.submit(verifier.run, self.ex, receipt["id"], home=self.home)
+                self.assertTrue(started.wait(4), "custom verifier did not start")
+                self.assertFalse(job.done(), "verifier ended before the concurrent change")
+                change()
+                return job.result(timeout=5)
+
+        res_revoke = during_run(r_revoke, lambda: verifier.control(Exchange(self.root), r_revoke["id"], "revoke"))
         self.assertEqual(res_revoke["status"], "not_run")
         self.assertEqual(res_revoke["effective_reason"], "revoked")
 
@@ -328,11 +342,7 @@ class TestCustomVerifiers(unittest.TestCase):
             self.ex, self.run_id, "a", "slow-check",
             work["version"], work["digest"], timeout=5, home=self.home,
         )
-        with ThreadPoolExecutor(1) as pool:
-            job = pool.submit(verifier.run, self.ex, r_edit["id"], home=self.home)
-            time.sleep(0.3)
-            self.replace("SELECT 2;")
-            res_edit = job.result(timeout=5)
+        res_edit = during_run(r_edit, lambda: self.replace("SELECT 2;"))
         self.assertTrue(res_edit["stale"])
         self.assertEqual(res_edit["outcome"], "failed")
         self.assertEqual(res_edit["reason"], "artifact_changed")

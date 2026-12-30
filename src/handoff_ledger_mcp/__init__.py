@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from importlib import import_module
 
-__version__ = "0.8.0"
+__version__ = "0.9.0-rc.2"
 
 # Keep command startup and idle controllers independent of ledger and SDK imports.
 _EXPORTS = {
