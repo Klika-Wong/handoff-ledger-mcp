@@ -6,12 +6,12 @@ permissions:
   contents: read
 jobs:
   wheel:
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 1820bf7a9752616d4793ba610cf887e5de8763c3
+          ref: 67ef95b0585068e64bd576c41e42268863a9908c
           persist-credentials: false
           fetch-depth: 0
       - uses: actions/setup-python@v5
