@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import secrets
+import socket
 import sqlite3
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -70,7 +71,20 @@ def create_server(ex, *, memory=False):
             if (not memory or self.path != "/memory" or not self.authorized()
                     or self.headers.get("Origin") != origin or self.headers.get("Transfer-Encoding")
                     or self.headers.get_content_type() != "application/json"):
-                return self.reply(b"", "text/plain", 403)
+                self.reply(b"", "text/plain", 403)
+                # A client can send headers and body separately. Closing with
+                # unread bytes can reset the connection before Windows delivers
+                # the 403. Finish the response first, then discard a bounded
+                # amount without decoding or processing the rejected request.
+                self.close_connection = True
+                self.wfile.flush()
+                try:
+                    self.connection.shutdown(socket.SHUT_WR)
+                    self.connection.settimeout(0.1)
+                    self.rfile.read1(16384)
+                except OSError:
+                    pass
+                return
             try:
                 length = int(self.headers["Content-Length"])
                 if not 0 < length <= 16384:

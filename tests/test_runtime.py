@@ -1,0 +1,125 @@
+"""Local IPC regressions using disposable state and the actual platform aliases."""
+import json
+import os
+from pathlib import Path
+import stat
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from handoff_ledger_mcp import runtime
+
+
+@unittest.skipIf(os.name == "nt", "Unix socket permissions")
+class Endpoint(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == "darwin", "macOS system aliases")
+    def test_startup_gate_accepts_system_tmp(self):
+        from handoff_ledger_mcp.service import _exclusive_runner_lock
+
+        folder = runtime._directory()
+        with tempfile.TemporaryDirectory(dir=folder) as tmp:
+            with _exclusive_runner_lock(Path(tmp) / "startup.lock"):
+                self.assertEqual(folder, folder.resolve())
+                self.assertEqual(stat.S_IMODE(folder.stat().st_mode), 0o700)
+
+    def test_private_socket_and_last_close(self):
+        with tempfile.TemporaryDirectory(dir=runtime._directory()) as tmp:
+            folder = Path(tmp)
+            slot = folder / ("a" * 32)
+            sockets = []
+
+            def inspect(listener):
+                name, _, pid = json.loads(slot.read_bytes())
+                self.assertEqual(pid, os.getpid())
+                socket = folder / name
+                self.assertTrue(stat.S_ISSOCK(socket.stat().st_mode))
+                sockets.append(socket)
+                for path in (slot, socket):
+                    self.assertEqual(path.stat().st_uid, os.geteuid())
+                    self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+
+            with patch.object(runtime, "_directory", return_value=folder), \
+                    patch.object(runtime, "_run", side_effect=inspect):
+                runtime._host(slot.name)
+            self.assertFalse(slot.exists())
+            self.assertFalse(sockets[0].exists())
+
+    def test_failed_chmod_does_not_publish(self):
+        with tempfile.TemporaryDirectory(dir=runtime._directory()) as tmp:
+            folder = Path(tmp)
+            with patch.object(runtime, "_directory", return_value=folder), \
+                    patch.object(runtime, "_run") as run, \
+                    patch("os.chmod", side_effect=PermissionError):
+                with self.assertRaises(PermissionError):
+                    runtime._host("a" * 32)
+                run.assert_not_called()
+            self.assertEqual(list(folder.iterdir()), [])
+
+    def test_cleanup_requires_dead_owner_and_refused_socket(self):
+        import socket
+
+        with tempfile.TemporaryDirectory(dir=runtime._directory()) as tmp:
+            folder = Path(tmp)
+            slot = folder / ("c" * 32)
+            endpoint = folder / ("d" * 32)
+            slot.write_text(json.dumps([endpoint.name, None, os.getpid()]))
+            with socket.socket(socket.AF_UNIX) as listener:
+                listener.bind(str(endpoint))
+                listener.listen()
+                with patch("os.kill", side_effect=ProcessLookupError):
+                    runtime._remove_stale_socket(slot)
+                self.assertTrue(endpoint.exists())
+            runtime._remove_stale_socket(slot)
+            self.assertTrue(endpoint.exists())
+            with patch("os.kill", side_effect=ProcessLookupError):
+                runtime._remove_stale_socket(slot)
+                self.assertFalse(endpoint.exists())
+                endpoint.write_bytes(b"keep")
+                runtime._remove_stale_socket(slot)
+                self.assertEqual(endpoint.read_bytes(), b"keep")
+
+
+class Bootstrap(unittest.TestCase):
+    def test_bad_ready_closes_pipe_before_dedicated_fallback(self):
+        from unittest.mock import Mock
+        from handoff_ledger_mcp.idle import Link, _READY
+
+        for response in (None, b"bad", EOFError(), OSError()):
+            with self.subTest(response=response):
+                pipe = Mock()
+                pipe.poll.return_value = response is not None
+                if isinstance(response, Exception):
+                    pipe.recv_bytes.side_effect = response
+                else:
+                    pipe.recv_bytes.return_value = response
+                link = Link(Mock(), {}, Mock())
+                proc = Mock()
+                proc.stdout.readline.return_value = _READY
+                with patch.object(runtime, "connect", return_value=runtime.Channel(pipe, 1)), \
+                        patch.object(link, "_dedicated", return_value=proc) as fallback, \
+                        patch.object(link, "_attach") as attach:
+                    link.start()
+                    pipe.poll.assert_called_once_with(5)
+                    pipe.close.assert_called_once()
+                    pipe.send_bytes.assert_not_called()
+                    fallback.assert_called_once()
+                    attach.assert_called_once_with(proc)
+
+    def test_uncertain_write_never_falls_back(self):
+        from unittest.mock import Mock
+        from handoff_ledger_mcp.idle import Link, _READY, _encode
+
+        pipe = Mock()
+        pipe.recv_bytes.return_value = _READY
+        pipe.send_bytes.side_effect = BrokenPipeError()
+        link = Link(Mock(), {}, Mock())
+        request = _encode(dict(jsonrpc="2.0", id=1, method="tools/call",
+                               params={"name": "task_handoff", "arguments": {}}))
+        with patch.object(runtime, "connect", return_value=runtime.Channel(pipe, 1)) as connect, \
+                patch.object(link, "_dedicated") as fallback, patch.object(link, "_attach"):
+            with self.assertRaises(BrokenPipeError):
+                link.forward(request)
+            pipe.send_bytes.assert_called_once_with(request)
+            connect.assert_called_once()
+            fallback.assert_not_called()

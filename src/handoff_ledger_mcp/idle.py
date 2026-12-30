@@ -17,6 +17,7 @@ IDLE = 60
 CHECK = 45
 _READY = b"LEDGER/1\n"
 _STATE = b"LEDGER/STATE "
+_SETTLED = b"LEDGER/SETTLED "
 
 
 def _encode(value):
@@ -33,6 +34,18 @@ def _packet(line):
     return {}
 
 
+class _WorkerPipe:
+    """Adapt only the private controller pipe, never a public SDK connection."""
+    @staticmethod
+    def recv_bytes():
+        return sys.stdin.buffer.readline()
+
+    @staticmethod
+    def send_bytes(frame):
+        sys.stdout.buffer.write(frame)
+        sys.stdout.buffer.flush()
+
+
 def _worker():
     # Read a private bootstrap frame before handing the original pipe to the SDK.
     from .exchange import Exchange
@@ -42,9 +55,10 @@ def _worker():
     sys.stdout.buffer.write(_READY)
     sys.stdout.buffer.flush()
     state = {}
-    # SDK 1 closes stdout when leaving stdio_server. Keep a private duplicate.
+    from .runtime import _Streams
     with os.fdopen(os.dup(sys.stdout.fileno()), "wb") as control:
-        serve(exchange, **config["options"], _resume=config["resume"], _save=state)
+        serve(exchange, **config["options"], _resume=config["resume"], _save=state,
+              _streams=_Streams(_WorkerPipe()))
         control.write(_STATE + _encode(state))
 
 
@@ -67,6 +81,23 @@ class Link:
         self.catalog = None
 
     def start(self):
+        ex = self.exchange
+        project = dict(project=str(ex.project), exchange_dir=ex.exchange_dir_name, memory_dir=ex.memory_dir_name)
+        config = dict(project=project, options=self.options, resume=self.snapshot)
+        from .runtime import connect
+        proc = connect(config)
+        if proc is None or not proc.ready():
+            proc = self._dedicated(config)
+            if proc.stdout.readline().rstrip() != _READY.rstrip():
+                proc.stdin.close()
+                proc.stdout.close()
+                proc.wait()
+                raise RuntimeError("Ledger worker startup failed")
+        # Never retry a handshake or business frame after this point.
+        self.process = proc
+        self._attach(proc)
+
+    def _dedicated(self, config):
         # User installs may depend on the original per-user site. Never prepend cwd.
         code = ("import sys,site;"
                 "site.addsitedir(sys.argv[2]) if sys.argv[2] else None;"
@@ -74,16 +105,15 @@ class Link:
                 "from handoff_ledger_mcp.idle import _worker;_worker()")
         user_site = site.getusersitepackages() if site.ENABLE_USER_SITE else ""
         root = str(Path(__file__).resolve().parents[1])
-        proc = self.process = subprocess.Popen(
+        proc = subprocess.Popen(
             [sys.executable, "-I", "-B", "-c", code, root, user_site if user_site in sys.path else ""],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, close_fds=True,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        ex = self.exchange
-        project = dict(project=str(ex.project), exchange_dir=ex.exchange_dir_name, memory_dir=ex.memory_dir_name)
-        proc.stdin.write(_encode(dict(project=project, options=self.options, resume=self.snapshot)))
+        proc.stdin.write(_encode(config))
         proc.stdin.flush()
-        if proc.stdout.readline().rstrip() != _READY.rstrip():
-            raise RuntimeError("Ledger worker startup failed")
+        return proc
+
+    def _attach(self, proc):
         if self.snapshot is not None and self.hello:
             proc.stdin.write(self.hello)
             proc.stdin.flush()
@@ -101,6 +131,16 @@ class Link:
             if raw.startswith(_STATE):
                 self.snapshot = json.loads(raw[len(_STATE):])
                 return
+            if raw.startswith(_SETTLED):
+                # A cancelled SDK request finished with no JSON-RPC response.
+                # Never release an active call just because cancellation was requested.
+                key = json.loads(raw[len(_SETTLED):])
+                with self.lock:
+                    self.inflight.discard(key)
+                    if key == self.list_id:
+                        self.list_id = self.catalog = None
+                    self.last = monotonic()
+                continue
             message = _packet(raw)
             with self.lock:
                 if self.hello is None and "result" in message and "id" in message:
@@ -236,6 +276,9 @@ def serve(exchange, **options):
                 deadline = monotonic() + CHECK
     finally:
         if link.process:
+            proc = link.process
             link.close()
+            if os.name == "nt" and hasattr(proc, "wait_for_host_exit"):
+                proc.wait_for_host_exit()
         else:
             link.observe()
