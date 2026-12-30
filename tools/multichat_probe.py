@@ -339,17 +339,28 @@ if __name__ == "__main__":
         ap.error("--abba requires exactly two Python interpreters")
     if args.idle_seconds is not None and args.idle_seconds <= 0:
         ap.error("--idle-seconds must be positive")
-    records = []
-    for i, interpreter in enumerate(args.python):
-        version = subprocess.check_output([interpreter.absolute(), "-c",
-            "from importlib.metadata import version;import platform;"
-            "print(platform.python_version(), version('mcp'),version('handoff-ledger-mcp'))"],
-            text=True).strip()
-        record = {"build_index": i, "platform": platform.platform(),
-                  "python_mcp_package": version}
-        if args.abba:
-            record.update(abba(args.python, args.cycles, args.idle_seconds))
-        else:
+
+    if args.abba:
+        record = {"platform": platform.platform(),
+                  "builds": [
+                      subprocess.check_output([p.absolute(), "-c",
+                          "from importlib.metadata import version;import platform;"
+                          "print(platform.python_version(), version('mcp'),version('handoff-ledger-mcp'))"],
+                          text=True).strip()
+                      for p in args.python]}
+        record.update(abba(args.python, args.cycles, args.idle_seconds))
+        line = json.dumps(record)
+        print(line, flush=True)
+        if args.report:
+            args.report.write_text(line + "\\n", encoding="utf-8")
+    else:
+        for i, interpreter in enumerate(args.python):
+            version = subprocess.check_output([interpreter.absolute(), "-c",
+                "from importlib.metadata import version;import platform;"
+                "print(platform.python_version(), version('mcp'),version('handoff-ledger-mcp'))"],
+                text=True).strip()
+            record = {"build_index": i, "platform": platform.platform(),
+                      "python_mcp_package": version}
             if args.launch:
                 record["cold"] = launch_times(interpreter.absolute(), args.cycles)
                 record["warm"] = warm_times(interpreter.absolute(), args.cycles)
@@ -359,9 +370,8 @@ if __name__ == "__main__":
                 record.setdefault("baseline", []).append(measure(interpreter.absolute(), count, 0))
             for count in (1, 2):
                 record.setdefault("restart", []).append(measure(interpreter.absolute(), count, args.cycles))
-        records.append(record)
-        line = json.dumps(record)
-        print(line, flush=True)
-        if args.report:
-            with args.report.open("a", encoding="utf-8") as report:
-                report.write(line + "\n")
+            line = json.dumps(record)
+            print(line, flush=True)
+            if args.report:
+                with args.report.open("a", encoding="utf-8") as report:
+                    report.write(line + "\\n")
