@@ -11,6 +11,24 @@ from unittest.mock import patch
 from handoff_ledger_mcp import runtime
 
 
+class StartupGate(unittest.TestCase):
+    def test_stale_absence_cannot_truncate_another_starters_gate(self):
+        from handoff_ledger_mcp.runner_lock import _exclusive_runner_lock, _is_locked
+
+        with tempfile.TemporaryDirectory() as tmp:
+            gate = Path(tmp).resolve() / "startup.lock"
+            exists = Path.exists
+            with _exclusive_runner_lock(gate):
+                # The contender checked for the file before the owner created it.
+                with patch.object(Path, "exists", lambda p: False if p == gate else exists(p)):
+                    with self.assertRaisesRegex(ValueError, "already running"):
+                        with _exclusive_runner_lock(gate):
+                            self.fail("second owner")
+                self.assertTrue(_is_locked(gate))
+            self.assertFalse(_is_locked(gate))
+            self.assertEqual(gate.read_bytes(), b"0")
+
+
 @unittest.skipUnless(os.name == "nt", "Windows Job Object lifetime")
 class ControllerLifetime(unittest.TestCase):
     def test_closing_first_client_job_keeps_second_client_alive(self):
