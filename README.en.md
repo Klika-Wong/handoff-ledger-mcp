@@ -121,15 +121,16 @@ command = "uvx"
 args = ["handoff-ledger-mcp", "serve", "--agent", "codex"]
 ```
 
-**OpenCode 2.4.2** (for newer V2 use `hl config --format opencode-v2`):
+**OpenCode 2** (for V1 use `hl config --format opencode`):
 
 ```json
 {
   "mcp": {
-    "handoff-ledger": {
-      "type": "local",
-      "command": ["uvx", "handoff-ledger-mcp", "serve", "--agent", "opencode"],
-      "enabled": true
+    "servers": {
+      "handoff-ledger": {
+        "type": "local",
+        "command": ["uvx", "handoff-ledger-mcp", "serve", "--agent", "opencode"]
+      }
     }
   }
 }

@@ -93,7 +93,7 @@ class Client:
             env.update(SystemRoot=os.environ["SystemRoot"], USERPROFILE=str(root.parent),
                        PATH=os.environ["PATH"], TEMP=str(root.parent), TMP=str(root.parent))
             (root.parent / "AppData" / "Local").mkdir(parents=True, exist_ok=True)
-        started = monotonic()
+        started = self.spawn_start = monotonic()
         self.proc = subprocess.Popen(
             [python, "-c", prelude + CONTROLLER, "serve", "--agent", self.name],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, cwd=root,
@@ -143,7 +143,7 @@ class Client:
         tool_start = monotonic()
         self.business()
         self.timings["first_tool_ms"] = round((monotonic() - tool_start) * 1000, 3)
-        self.timings["spawn_to_first_tool_ms"] = round((monotonic() - start) * 1000, 3)
+        self.timings["spawn_to_first_tool_ms"] = round((monotonic() - self.spawn_start) * 1000, 3)
         return dict(self.timings)
 
     def business(self):
@@ -308,16 +308,16 @@ def idle_wake(python, idle_seconds):
         client = Client(python, root, 0, False)
         stack.callback(client.close)
         client.start()
-        first_worker = client.worker()
+        first_worker = psutil.Process(client.worker())
         sleep(idle_seconds)
-        if psutil.pid_exists(first_worker):
+        if first_worker.is_running():
             raise AssertionError("worker did not exit after idle timeout")
         start = monotonic()
         client.business()
         elapsed = round((monotonic() - start) * 1000, 3)
-        second_worker = client.worker()
+        second_worker = psutil.Process(client.worker())
         stack.close()
-        stopped([psutil.Process(second_worker)])
+        stopped([second_worker])
     return dict(idle_seconds=idle_seconds, old_worker_reaped=True,
                 new_worker=second_worker != first_worker, wake_ms=elapsed)
 
@@ -367,7 +367,7 @@ if __name__ == "__main__":
         line = json.dumps(record)
         print(line, flush=True)
         if args.report:
-            args.report.write_text(line + "\\n", encoding="utf-8")
+            args.report.write_text(line + "\n", encoding="utf-8")
     else:
         for i, interpreter in enumerate(args.python):
             version = subprocess.check_output([interpreter.absolute(), "-c",
@@ -389,4 +389,4 @@ if __name__ == "__main__":
             print(line, flush=True)
             if args.report:
                 with args.report.open("a", encoding="utf-8") as report:
-                    report.write(line + "\\n")
+                    report.write(line + "\n")

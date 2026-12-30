@@ -13,9 +13,11 @@ hl setup codex --check
 |---|---|
 | codex | TOML 的 mcp_servers.handoff_ledger |
 | claude-code、cursor、gemini-cli | JSON 的 mcpServers |
-| opencode | OpenCode 2.4.2 的 `mcp.<name>`（v1 兼容格式） |
+| opencode | OpenCode 2 的 mcp.servers |
 
-OpenCode 2.4.2 的 `--standalone mcp list` 实际按 v1 平面结构发现服务，因此运行 `hl setup opencode` 生成 `mcp.handoff-ledger`。这不是 `mcp.servers` 结构；后者是较新 V2 配置，需显式运行 `hl config --installed --format opencode-v2`。不要把 `enabled` 放进 `mcp.servers`，也不要把 `disabled` 放进 2.4.2 的平面条目。若 `debug config` 能看到但 `--standalone mcp list` 为空，先检查配置文件中是否写成了 `mcp.servers`。
+[OpenCode 2](https://opencode.ai/docs/mcp-servers/) 使用 `mcp.servers`，运行 `hl setup opencode`。OpenCode 1 仍可用 `hl config --installed --format opencode`。
+
+`hl setup opencode --check` 只检查本地服务。合并配置后，在目标项目中运行 `opencode mcp list` 检查连接。若 `debug config` 能看到条目但列表为空，记录客户端版本、启动模式与配置位置，在 [#7](https://github.com/Klika-Wong/handoff-ledger-mcp/issues/7) 反馈脱敏结果。不要上传完整配置。旧版平铺格式可用 `hl config --installed --format opencode-v1` 显式生成。
 
 默认跟随启动目录。需要锁定项目时使用 `hl --project "项目目录" setup cursor --check`。同一客户端的多个角色可用 `--agent reviewer` 区分。生成的配置指向本次安装的 Python，移除虚拟环境后需重新生成。临时 uvx 环境使用原有的 `hl config --format cursor`。
 
