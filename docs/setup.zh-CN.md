@@ -13,7 +13,7 @@ hl setup codex --check
 |---|---|
 | codex | TOML 的 mcp_servers.handoff_ledger |
 | claude-code、cursor、gemini-cli | JSON 的 mcpServers |
-| opencode | OpenCode 2 的 mcp.servers |
+| opencode | OpenCode 2.4.2 的 `mcp.<name>`（v1 兼容格式） |
 
 OpenCode 2.4.2 的 `--standalone mcp list` 实际按 v1 平面结构发现服务，因此运行 `hl setup opencode` 生成 `mcp.handoff-ledger`。这不是 `mcp.servers` 结构；后者是较新 V2 配置，需显式运行 `hl config --installed --format opencode-v2`。不要把 `enabled` 放进 `mcp.servers`，也不要把 `disabled` 放进 2.4.2 的平面条目。若 `debug config` 能看到但 `--standalone mcp list` 为空，先检查配置文件中是否写成了 `mcp.servers`。
 
