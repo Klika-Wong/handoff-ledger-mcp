@@ -1,63 +1,31 @@
-name: Installed wheel and conversation measurements
+name: Supplemental macOS package matrix
 on:
   push:
     branches: [codex/lean-benchmark-1230]
 permissions:
   contents: read
 jobs:
-  wheel:
+  macos:
     runs-on: macos-15-intel
-    timeout-minutes: 35
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.10', '3.11', '3.12', '3.13']
+        sdk: ['mcp==1.30.0', 'mcp>=2,<3']
     steps:
       - uses: actions/checkout@v4
         with:
           ref: 67ef95b0585068e64bd576c41e42268863a9908c
           persist-credentials: false
-          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.12'
-      - name: Install two immutable wheels outside the repository
+          python-version: ${{ matrix.python }}
+      - name: Test installed package
+        shell: bash
         run: |
-          set -eu
           sw_vers
           uname -m
-          mkdir "$RUNNER_TEMP/base" "$RUNNER_TEMP/cases"
-          git archive 886ee1795c4de38f8a359c58191abf812fc01b5b | tar -x -C "$RUNNER_TEMP/base"
-          git archive HEAD tests examples tools | tar -x -C "$RUNNER_TEMP/cases"
-          for version in base current; do
-            source_dir="$RUNNER_TEMP/base"
-            if [ "$version" = current ]; then source_dir="$GITHUB_WORKSPACE"; fi
-            envdir="$RUNNER_TEMP/venv-$version"
-            python -m venv "$envdir"
-            "$envdir/bin/python" -m pip wheel --no-deps -w "$envdir" "$source_dir"
-            "$envdir/bin/python" -m pip install "$envdir"/*.whl mcp==2.4.1 psutil==7.2.2 'tiktoken>=0.9,<1'
-          done
-      - name: Active and idle memory, cold and warm responses
-        run: |
-          cd "$RUNNER_TEMP/cases"
-          "$RUNNER_TEMP/venv-current/bin/python" -u - <<'PY'
-          import sys,json,os
-          from pathlib import Path
-          sys.path.insert(0,'tools')
-          from multichat_probe import launch_times,measure
-          for i in range(4):
-              for label in (('base','current') if i%2==0 else ('current','base')):
-                  exe=Path(os.environ['RUNNER_TEMP'])/('venv-'+label)/'bin/python'
-                  print(json.dumps(dict(build=label,block=i,**launch_times(exe,5))))
-                  for count,cycles in [(1,0),(1,5),(2,5)]:
-                      print(json.dumps(dict(build=label,block=i,**measure(exe,count,cycles))))
-          PY
-      - name: Verify installed setup from outside the checkout
-        if: success() || failure()
-        run: |
-          cd "$RUNNER_TEMP/cases"
-          source "$RUNNER_TEMP/venv-current/bin/activate"
-          hl doctor
-          for client in codex claude-code cursor opencode gemini-cli; do
-            hl setup "$client" --check > "$RUNNER_TEMP/$client.cfg"
-            test -s "$RUNNER_TEMP/$client.cfg"
-            echo "passed $client"
-          done
-          python -m unittest discover -s tests -p test_lean_start.py -v
+          git rev-parse HEAD
+          bash .github/test-package.sh "${{ matrix.sdk }}" "${{ matrix.python }}"
 
