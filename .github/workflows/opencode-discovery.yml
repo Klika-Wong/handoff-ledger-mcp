@@ -15,8 +15,6 @@ jobs:
     env:
       PYTHONUTF8: '1'
       OPENCODE_DISABLE_AUTOUPDATE: 'true'
-      OPENCODE_DISABLE_MODELS_FETCH: 'true'
-      OPENCODE_DISABLE_DEFAULT_PLUGINS: 'true'
     steps:
       - uses: actions/checkout@v4
         with:
@@ -39,9 +37,11 @@ jobs:
           git init -q
           git -c user.name=Fixture -c user.email=test@example.invalid commit -q --allow-empty -m "Disposable project"
           python -m handoff_ledger_mcp --project . setup opencode > opencode.json
+          opencode debug config --standalone | grep -c 'handoff-ledger' || true
           opencode mcp list --standalone | tee project.log
           opencode mcp list | tee service.log
           mkdir -p "$HOME/.config/opencode"
           mv opencode.json "$HOME/.config/opencode/"
           opencode mcp list --standalone | tee global.log
-          grep -i 'handoff-ledger' project.log service.log global.log
+          opencode mcp list --standalone | tee repeat.log
+          grep -i 'handoff-ledger' project.log service.log global.log repeat.log
