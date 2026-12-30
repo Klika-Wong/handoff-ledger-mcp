@@ -338,6 +338,29 @@ _import_lock = Lock()
 _worker_api = None
 
 
+def _warm_transport():
+    # The Windows SDK imports this stack after building the protocol models.
+    # Overlap its file reads with model construction. Do not touch a project,
+    # open a socket or create an SDK session on the helper thread.
+    try:
+        import sse_starlette  # noqa: F401
+    except Exception:
+        # Speculative only. The SDK owns dependency selection and errors.
+        pass
+
+
+def _start_transport_import():
+    if os.name != "nt" or "sse_starlette" in sys.modules:
+        return None
+    thread = Thread(target=_warm_transport, name="ledger-transport-import")
+    try:
+        thread.start()
+    except RuntimeError:
+        # Thread quota or interpreter shutdown. Use normal serial imports.
+        return None
+    return thread
+
+
 def _load_worker():
     # Only inside a fresh worker. Building the SDK schemas allocates many
     # long-lived objects. Avoid repeatedly scanning them during import.
@@ -350,8 +373,13 @@ def _load_worker():
         try:
             if enabled:
                 gc.disable()
-            from .exchange import Exchange
-            from .server import serve
+            preload = _start_transport_import()
+            try:
+                from .exchange import Exchange
+                from .server import serve
+            finally:
+                if preload is not None:
+                    preload.join()
             _worker_api = (Exchange, serve)
             return _worker_api
         finally:

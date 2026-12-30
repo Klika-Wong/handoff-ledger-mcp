@@ -93,11 +93,13 @@ class Client:
             env.update(SystemRoot=os.environ["SystemRoot"], USERPROFILE=str(root.parent),
                        PATH=os.environ["PATH"], TEMP=str(root.parent), TMP=str(root.parent))
             (root.parent / "AppData" / "Local").mkdir(parents=True, exist_ok=True)
+        started = self.spawn_start = monotonic()
         self.proc = subprocess.Popen(
             [python, "-c", prelude + CONTROLLER, "serve", "--agent", self.name],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, cwd=root,
             env=env,
         )
+        self.timings = {"spawn_ms": round((monotonic() - started) * 1000, 3)}
         Thread(target=self.pump, daemon=True).start()
 
     def pump(self):
@@ -129,12 +131,20 @@ class Client:
         return self.send(json.dumps(data).encode(), data.get("id"))
 
     def start(self):
+        start = monotonic()
         self.request("initialize", dict(protocolVersion="2025-06-18", capabilities={},
                      clientInfo=dict(name="synthetic", version="1")))
+        self.timings["initialize_ms"] = round((monotonic() - start) * 1000, 3)
         self.request("notifications/initialized", {}, notify=True)
+        catalog_start = monotonic()
         if len(self.request("tools/list", {})["tools"]) != 4:
             raise AssertionError("unexpected initial catalog")
+        self.timings["catalog_ms"] = round((monotonic() - catalog_start) * 1000, 3)
+        tool_start = monotonic()
         self.business()
+        self.timings["first_tool_ms"] = round((monotonic() - tool_start) * 1000, 3)
+        self.timings["spawn_to_first_tool_ms"] = round((monotonic() - self.spawn_start) * 1000, 3)
+        return dict(self.timings)
 
     def business(self):
         result = self.request("tools/call", dict(name="handoff_status", arguments={}))
@@ -255,13 +265,76 @@ def launch_times(python, cycles):
             start = monotonic()
             client = Client(python, root, 0, False)
             stack.callback(client.close)
-            client.start()
-            samples.append(round((monotonic() - start) * 1000, 3))
+            timing = client.start()
+            timing["wall_ms"] = round((monotonic() - start) * 1000, 3)
+            samples.append(timing)
             worker = psutil.Process(client.worker())
             stack.close()
             stopped([worker])
-    return dict(launch=dict(cycles=cycles, median_ms=statistics.median(samples),
-                            p95_ms=sorted(samples)[math.ceil(.95 * cycles)-1], samples_ms=samples))
+    def summary(key):
+        values = [item[key] for item in samples]
+        return {"median_ms": statistics.median(values),
+                "p95_ms": sorted(values)[math.ceil(.95 * len(values))-1]}
+    return dict(launch=dict(cycles=cycles, phases={key: summary(key) for key in samples[0]},
+                            samples=samples))
+
+def warm_times(python, cycles):
+    """Measure repeated tool calls without exiting the worker."""
+    samples = []
+    with tempfile.TemporaryDirectory() as folder, ExitStack() as stack:
+        root = Path(folder).resolve() / "repo"
+        root.mkdir()
+        subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+        client = Client(python, root, 0, False)
+        stack.callback(client.close)
+        client.start()
+        for _ in range(cycles):
+            start = monotonic()
+            client.business()
+            samples.append(round((monotonic() - start) * 1000, 3))
+        worker = psutil.Process(client.worker())
+        stack.close()
+        stopped([worker])
+    return dict(cycles=len(samples), median_ms=statistics.median(samples),
+                p95_ms=sorted(samples)[math.ceil(.95 * len(samples))-1], samples_ms=samples)
+
+
+def idle_wake(python, idle_seconds):
+    """Close the worker after real idle time, then measure the next business call."""
+    with tempfile.TemporaryDirectory() as folder, ExitStack() as stack:
+        root = Path(folder).resolve() / "repo"
+        root.mkdir()
+        subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+        client = Client(python, root, 0, False)
+        stack.callback(client.close)
+        client.start()
+        first_worker = psutil.Process(client.worker())
+        sleep(idle_seconds)
+        if first_worker.is_running():
+            raise AssertionError("worker did not exit after idle timeout")
+        start = monotonic()
+        client.business()
+        elapsed = round((monotonic() - start) * 1000, 3)
+        second_worker = psutil.Process(client.worker())
+        stack.close()
+        stopped([second_worker])
+    return dict(idle_seconds=idle_seconds, old_worker_reaped=True,
+                new_worker=second_worker != first_worker, wake_ms=elapsed)
+
+
+def abba(pythons, cycles, idle_seconds=None):
+    """Run the same probe A/B/B/A, keeping cold and warm measurements separate."""
+    if len(pythons) != 2:
+        raise ValueError("--abba requires exactly two Python interpreters")
+    result = []
+    for index in (0, 1, 1, 0):
+        python = pythons[index].absolute()
+        item = {"build_index": index, "cold": launch_times(python, cycles),
+                "warm": warm_times(python, cycles)}
+        if idle_seconds is not None:
+            item["idle_wake"] = idle_wake(python, idle_seconds)
+        result.append(item)
+    return {"abba": result}
 
 
 if __name__ == "__main__":
@@ -269,19 +342,51 @@ if __name__ == "__main__":
     ap.add_argument("python", type=Path, nargs="+")
     ap.add_argument("--cycles", default=20, type=int)
     ap.add_argument("--launch", action="store_true", help="Also measure new-client startup")
+    ap.add_argument("--abba", action="store_true",
+                    help="Run two wheel environments in A/B/B/A order")
+    ap.add_argument("--idle-seconds", type=int, default=None,
+                    help="After a real idle interval, require worker exit and measure wake-up")
+    ap.add_argument("--report", type=Path, help="Write JSONL evidence to this temporary path")
     args = ap.parse_args()
     if args.cycles <= 0:
         ap.error("--cycles must be positive")
-    for i, interpreter in enumerate(args.python):
-        version = subprocess.check_output([interpreter.absolute(), "-c",
-            "from importlib.metadata import version;import platform;"
-            "print(platform.python_version(), version('mcp'),version('handoff-ledger-mcp'))"],
-            text=True).strip()
-        print(json.dumps({"build_index": i, "platform": platform.platform(),
-                          "python_mcp_package": version}), flush=True)
-        if args.launch:
-            print(json.dumps(launch_times(interpreter.absolute(), args.cycles)), flush=True)
-        for count in (1, 2, 3):
-            print(json.dumps(measure(interpreter.absolute(), count, 0)), flush=True)
-        for count in (1, 2):
-            print(json.dumps(measure(interpreter.absolute(), count, args.cycles)), flush=True)
+    if args.abba and len(args.python) != 2:
+        ap.error("--abba requires exactly two Python interpreters")
+    if args.idle_seconds is not None and args.idle_seconds <= 0:
+        ap.error("--idle-seconds must be positive")
+
+    if args.abba:
+        record = {"platform": platform.platform(),
+                  "builds": [
+                      subprocess.check_output([p.absolute(), "-c",
+                          "from importlib.metadata import version;import platform;"
+                          "print(platform.python_version(), version('mcp'),version('handoff-ledger-mcp'))"],
+                          text=True).strip()
+                      for p in args.python]}
+        record.update(abba(args.python, args.cycles, args.idle_seconds))
+        line = json.dumps(record)
+        print(line, flush=True)
+        if args.report:
+            args.report.write_text(line + "\n", encoding="utf-8")
+    else:
+        for i, interpreter in enumerate(args.python):
+            version = subprocess.check_output([interpreter.absolute(), "-c",
+                "from importlib.metadata import version;import platform;"
+                "print(platform.python_version(), version('mcp'),version('handoff-ledger-mcp'))"],
+                text=True).strip()
+            record = {"build_index": i, "platform": platform.platform(),
+                      "python_mcp_package": version}
+            if args.launch:
+                record["cold"] = launch_times(interpreter.absolute(), args.cycles)
+                record["warm"] = warm_times(interpreter.absolute(), args.cycles)
+            if args.idle_seconds is not None:
+                record["idle_wake"] = idle_wake(interpreter.absolute(), args.idle_seconds)
+            for count in (1, 2, 3):
+                record.setdefault("baseline", []).append(measure(interpreter.absolute(), count, 0))
+            for count in (1, 2):
+                record.setdefault("restart", []).append(measure(interpreter.absolute(), count, args.cycles))
+            line = json.dumps(record)
+            print(line, flush=True)
+            if args.report:
+                with args.report.open("a", encoding="utf-8") as report:
+                    report.write(line + "\n")

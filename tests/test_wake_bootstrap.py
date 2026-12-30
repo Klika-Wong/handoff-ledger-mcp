@@ -42,6 +42,40 @@ runtime._load_worker()
 assert not gc.isenabled()
 """)
 
+    def test_windows_preload_does_not_replace_sdk_errors_or_outlive_bootstrap(self):
+        self.check_child("""
+import gc, sys, threading
+from unittest.mock import patch
+from handoff_ledger_mcp import runtime
+seen = []
+def warm():
+    seen.append(threading.current_thread())
+from types import SimpleNamespace
+with patch.object(runtime, "os", SimpleNamespace(name="nt")), patch.object(runtime, "_warm_transport", warm), \
+        patch.dict(sys.modules, {"handoff_ledger_mcp.server": None}):
+    sys.modules.pop("sse_starlette", None)
+    try:
+        runtime._load_worker()
+    except ModuleNotFoundError:
+        pass
+    else:
+        raise AssertionError("expected SDK bootstrap failure")
+assert len(seen) == 1 and not seen[0].is_alive()
+assert runtime._worker_api is None and gc.isenabled()
+""")
+
+    def test_transport_import_is_optional_and_falls_back_if_thread_unavailable(self):
+        from unittest.mock import patch
+        from handoff_ledger_mcp import runtime
+        with patch.dict(sys.modules, {"sse_starlette": None}):
+            runtime._warm_transport()
+            self.assertIsNone(runtime._start_transport_import())
+        with patch.object(runtime.os, "name", "nt"), patch.dict(sys.modules), \
+                patch.object(runtime.Thread, "start", side_effect=RuntimeError("unavailable")) as start:
+            sys.modules.pop("sse_starlette", None)
+            self.assertIsNone(runtime._start_transport_import())
+            start.assert_called_once()
+
     def test_idle_window_is_opt_in_and_bounded(self):
         import io
         import json

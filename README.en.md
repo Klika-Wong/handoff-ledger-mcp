@@ -121,7 +121,7 @@ command = "uvx"
 args = ["handoff-ledger-mcp", "serve", "--agent", "codex"]
 ```
 
-**OpenCode 2** (for V1 use `hl config --format opencode`):
+**OpenCode 2** — run `hl setup opencode` (V1 uses `hl setup opencode-v1`). For a Python MCP SDK 1.x installation, `hl setup opencode --opencode-legacy` skips the extra protocol probe while retaining V2 syntax. Check `opencode mcp list` in the target project. If the first list is empty, retry on the same background service for up to 30 seconds. Each `--standalone` invocation starts over. Look for `handoff-ledger` and `connected` before testing a handoff.
 
 ```json
 {

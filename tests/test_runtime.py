@@ -11,6 +11,28 @@ from unittest.mock import patch
 from handoff_ledger_mcp import runtime
 
 
+class StdioBootstrap(unittest.TestCase):
+    def test_skip_broker_only_for_single_launchers_in_a_job(self):
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock
+        from handoff_ledger_mcp.idle import Link, _READY
+
+        project = SimpleNamespace(project="fixture", exchange_dir_name="db", memory_dir_name="notes")
+        for single, owner, direct in [(True, 42, True), (True, None, False), (False, 42, False)]:
+            with self.subTest(single=single, owner=owner):
+                link = Link(project, {}, None, single_stdio=single)
+                worker = MagicMock()
+                worker.stdout.readline.return_value = _READY
+                with patch.object(runtime, "_job_owner", return_value=owner), \
+                        patch.object(runtime, "connect") as broker, \
+                        patch.object(link, "_dedicated", return_value=worker) as dedicated, \
+                        patch.object(link, "_attach") as attach:
+                    link.start()
+                self.assertEqual(broker.call_count, int(not direct))
+                self.assertEqual(dedicated.call_count, int(direct))
+                attach.assert_called_once_with(worker if direct else broker.return_value)
+
+
 class StartupGate(unittest.TestCase):
     def test_stale_absence_cannot_truncate_another_starters_gate(self):
         from handoff_ledger_mcp.runner_lock import _exclusive_runner_lock, _is_locked

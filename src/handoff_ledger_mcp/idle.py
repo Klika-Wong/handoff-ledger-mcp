@@ -63,7 +63,8 @@ def _worker():
 
 
 class Link:
-    def __init__(self, exchange, options, output):
+    def __init__(self, exchange, options, output, *, single_stdio=False):
+        self.single_stdio = single_stdio
         self.exchange = exchange
         self.options = options
         self.output = output
@@ -84,8 +85,12 @@ class Link:
         ex = self.exchange
         project = dict(project=str(ex.project), exchange_dir=ex.exchange_dir_name, memory_dir=ex.memory_dir_name)
         config = dict(project=project, options=self.options, resume=self.snapshot)
-        from .runtime import connect
-        proc = connect(config)
+        from .runtime import _job_owner, connect
+        # One stdio Link per launcher. In a Windows job, the owner PID
+        # already prevents any other launcher from sharing this host.
+        # Embedded Links in a single process can still share as before.
+        private = self.single_stdio and _job_owner() is not None
+        proc = None if private else connect(config)
         if proc is None or not proc.ready():
             proc = self._dedicated(config)
             if proc.stdout.readline().rstrip() != _READY.rstrip():
@@ -254,7 +259,7 @@ def serve(exchange, *, idle_seconds=IDLE, **options):
         finally:
             incoming.put(None)
 
-    link = Link(exchange, options, sys.stdout.buffer)
+    link = Link(exchange, options, sys.stdout.buffer, single_stdio=True)
     Thread(target=read, daemon=True).start()
     deadline = monotonic() + CHECK
     try:
