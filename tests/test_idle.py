@@ -159,13 +159,19 @@ class Dormant(unittest.TestCase):
                 session.seq += 1
                 session.link.forward(_encode(dict(jsonrpc="2.0", id=session.seq, method="tools/call",
                     params={"name": "handoff_status", "arguments": {}})))
-            # Let both handlers enter the blocking read before cancelling one.
-            time.sleep(.2)
-            self.send("notifications/cancelled", {"requestId": self.seq}, notify=True)
-            time.sleep(.1)
+            # A ping cannot use the controller cache while a call is in flight.
+            # Wait for both SDK streams to consume the preceding request.
+            key = self.seq
+            self.assertEqual(key, other.seq)
+            for session in (self, other):
+                self.assertEqual(session.send("ping", {}), {})
+                self.assertIn(key, session.link.inflight)
+            self.send("notifications/cancelled", {"requestId": key}, notify=True)
+            self.assertEqual(self.send("ping", {}), {})
+            self.assertIn(key, other.link.inflight)
             self.assertFalse(other.link.idle(0))
         result = other.sink.frames.get(timeout=10)
-        self.assertEqual(result["id"], other.seq)
+        self.assertEqual(result["id"], key)
         self.assertEqual(result["result"]["structuredContent"]["identity"], "codex:second")
         deadline = time.monotonic() + 5
         while self.link.inflight and time.monotonic() < deadline:
@@ -191,8 +197,11 @@ class Dormant(unittest.TestCase):
                 key = self.seq
                 self.link.forward(_encode(dict(jsonrpc="2.0", id=key, method="tools/call",
                     params={"name": "handoff_status", "arguments": {}})))
-                self.send("notifications/cancelled", {"requestId": key}, notify=True)
+                self.assertEqual(self.send("ping", {}), {})
+                self.assertIn(key, self.link.inflight)
                 self.assertFalse(self.link.idle(0))
+                self.send("notifications/cancelled", {"requestId": key}, notify=True)
+                self.assertEqual(self.send("ping", {}), {})
             deadline = time.monotonic() + 8
             while self.link.inflight and time.monotonic() < deadline:
                 time.sleep(.02)
