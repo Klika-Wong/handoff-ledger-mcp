@@ -1,0 +1,24 @@
+# 安装后生成配置
+
+使用带 Git 的 Python 3.10+ 环境。要试用尚未发布的代码，在本仓库根目录创建长期保留的虚拟环境，激活后运行以下命令。
+
+```sh
+python -m pip install .
+hl setup codex --check
+```
+
+已安装包含 setup 命令的版本时只运行第二行。把 codex 换成下表中的客户端名。命令不会改写客户端配置。只合并输出中的新条目，保留已有服务。如果已有同名条目，先备份再替换。停用时移除新增条目或恢复备份，重启客户端。
+
+| 客户端名 | 配置中的位置 |
+|---|---|
+| codex | TOML 的 mcp_servers.handoff_ledger |
+| claude-code、cursor、gemini-cli | JSON 的 mcpServers |
+| opencode | OpenCode 2 的 mcp.servers |
+
+[OpenCode 2](https://opencode.ai/docs/mcp-servers/) 使用 `mcp.servers`，运行 `hl setup opencode`。OpenCode 1 仍可用 `hl config --installed --format opencode`。
+
+默认跟随启动目录。需要锁定项目时使用 `hl --project "项目目录" setup cursor --check`。同一客户端的多个角色可用 `--agent reviewer` 区分。生成的配置指向本次安装的 Python，移除虚拟环境后需重新生成。临时 uvx 环境使用原有的 `hl config --format cursor`。
+
+`--check` 只做本地预检，失败时不输出配置，用 `hl doctor` 定位。成功后还需在客户端调用 handoff_status 核对身份，并按双客户端步骤验证实际接力。命令不会替你登录或调用模型。
+
+[返回客户端手册](../README.zh-CN.md)

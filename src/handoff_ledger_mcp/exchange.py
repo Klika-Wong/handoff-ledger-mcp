@@ -24,7 +24,7 @@ from .paths import (
     is_link,
     resolve_exchange_dir,
     resolve_memory_dir,
-    resolve_project_root,
+    bound_project,
     safe_subdir,
 )
 from .pool_import import _sensitive_labels
@@ -64,16 +64,7 @@ class Exchange:
         exchange_dir: str | None = None,
         memory_dir: str | None = None,
     ):
-        original = resolve_project_root(project)
-        for part in [original, *original.parents]:
-            if is_link(part):
-                raise ConnectorError("linked project refused")
-        try:
-            self.project = original.resolve(strict=True)
-        except OSError:
-            raise ConnectorError("project directory is unavailable") from None
-        if not self.project.is_dir():
-            raise ConnectorError("project must be a directory")
+        self.project = bound_project(project, ConnectorError)
         self.exchange_dir_name = resolve_exchange_dir(exchange_dir)
         self.memory_dir_name = resolve_memory_dir(memory_dir)
         self.directory = safe_subdir(self.project, self.exchange_dir_name)

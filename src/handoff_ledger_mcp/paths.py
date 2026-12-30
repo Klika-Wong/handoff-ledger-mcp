@@ -72,6 +72,21 @@ def resolve_project_root(project: str | Path | None = None) -> Path:
         current = parent
 
 
+def bound_project(project, error=ValueError):
+    """Validate the same project root in the controller and in the worker."""
+    original = resolve_project_root(project)
+    for part in [original, *original.parents]:
+        if is_link(part):
+            raise error("linked project refused")
+    try:
+        resolved = original.resolve(strict=True)
+    except OSError:
+        raise error("project directory is unavailable") from None
+    if not resolved.is_dir():
+        raise error("project must be a directory")
+    return resolved
+
+
 def safe_subdir(project: Path, relative: str) -> Path:
     """Resolve a project-relative storage directory without allowing path escape."""
     raw = str(relative or "").strip()

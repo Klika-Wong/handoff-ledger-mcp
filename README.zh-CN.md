@@ -2,6 +2,8 @@
 
 # 客户端接入与验收手册
 
+[安装与配置自检](docs/setup.zh-CN.md)
+
 ## 快速接手
 
 用 `hl run "目标"` 让已登录的客户端起草、复核，消耗模型额度。[自动接手与限制](docs/peers.zh-CN.md#一句话接手)
@@ -88,7 +90,7 @@ python examples/direction_demo.py
 |---|---|---|
 | [Claude Code](https://code.claude.com/docs/en/mcp) | `~/.claude.json` | `hl config --installed --agent claude-code --format claude-code` |
 | [Codex](https://developers.openai.com/codex/mcp/) | `~/.codex/config.toml` | `hl config --installed --agent codex --format codex` |
-| [OpenCode](https://opencode.ai/docs/config/) | `~/.config/opencode/opencode.json` | `hl config --installed --agent opencode --format opencode` |
+| [OpenCode](https://opencode.ai/docs/config/) | `~/.config/opencode/opencode.json` | `hl config --installed --agent opencode --format opencode-v2` |
 | [Gemini CLI](https://geminicli.com/docs/tools/mcp-server/) | `~/.gemini/settings.json` | `hl config --installed --agent gemini-cli --format gemini-cli` |
 | [Cursor](https://cursor.com/docs/context/mcp) | `~/.cursor/mcp.json` | `hl config --installed --agent cursor --format cursor` |
 

@@ -251,7 +251,9 @@ def connect(config):
                     _remove_stale_socket(slot)
                     child = _spawn(slot)
                     while child.poll() is None and monotonic() < until:
-                        sleep(.04)
+                        sleep(.008)
+                        if not slot.exists():
+                            continue
                         channel = _join(slot, config)
                         if channel:
                             return channel
