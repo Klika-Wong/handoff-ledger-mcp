@@ -235,6 +235,9 @@ class Link:
     def observe(self):
         if self.snapshot and self.snapshot.get("watching"):
             from .activity import observe_safely
+            from .launcher import Project
+            if isinstance(self.exchange, Project):
+                self.exchange = self.exchange.for_watch()
             observe_safely(self.exchange, self.snapshot["watching"])
 
 

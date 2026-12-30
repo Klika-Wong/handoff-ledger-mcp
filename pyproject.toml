@@ -50,8 +50,8 @@ Issues = "https://github.com/Klika-Wong/handoff-ledger-mcp/issues"
 "Full Desktop Workbench" = "https://github.com/Klika-Wong/model-desk-workbench"
 
 [project.scripts]
-handoff-ledger-mcp = "handoff_ledger_mcp.cli:mcp_main"
-hl = "handoff_ledger_mcp.cli:main"
+handoff-ledger-mcp = "handoff_ledger_mcp.launcher:mcp_main"
+hl = "handoff_ledger_mcp.launcher:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/handoff_ledger_mcp"]

@@ -79,6 +79,8 @@ Codex / Cursor (MCP)┘                    ▲
 
 ## Set up in one minute
 
+After installing in a persistent virtual environment, run `hl setup codex --check`. Replace `codex` with `claude-code`, `cursor`, `opencode` or `gemini-cli`. This checks two local stdio processes in a disposable project and prints a configuration for the installed interpreter. Merge the output with the existing client configuration. It does not edit your files or test login. For uvx, use the instructions below.
+
 With [uv](https://docs.astral.sh/uv/) installed, paste two lines. `uvx` fetches the latest release from PyPI.
 
 ```sh

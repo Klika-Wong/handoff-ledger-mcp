@@ -7,8 +7,7 @@ import json
 from pathlib import Path
 import sqlite3
 import sys
-from tempfile import TemporaryDirectory
-from uuid import uuid4
+from .launcher import base_parser, add_serve, connection_options, run_server
 
 from . import checkpoints
 from .agent_memory import binding, pool_directories
@@ -317,37 +316,7 @@ def _interactive_review(exchange: Exchange, *, auto_yes: bool = False) -> dict:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
-        prog="handoff-ledger-mcp",
-        description=(
-            "Cross-agent MCP server (also available via short alias `hl`) for auto-verified "
-            "Quick Mode handoffs and opt-in Strict Mode SHA-256 task ledgers. "
-            "Running handoff-ledger-mcp without arguments starts the stdio server."
-        ),
-    )
-    parser.add_argument(
-        "--project",
-        default=None,
-        help="Pin to a specific project directory (omit to auto-detect nearest Git root from cwd)",
-    )
-    parser.add_argument(
-        "--exchange-dir",
-        default=None,
-        help="Project-relative task exchange directory (default: .handoff-ledger)",
-    )
-    parser.add_argument(
-        "--memory-dir",
-        default=None,
-        help="Project-relative flowing memory directory (default: .handoff-ledger/memory)",
-    )
-    parser.add_argument(
-        "--home",
-        default=None,
-        help="User-level home directory for private notes and shared pools (default: ~/.handoff-ledger)",
-    )
-
-    sub = parser.add_subparsers(dest="command", required=True)
-
+    parser, sub = base_parser()
     sub.add_parser("clients", help="Detect local clients without starting them or opening a ledger")
     live = sub.add_parser("run", help="Send one text goal to installed model CLIs (uses quota)")
     live.add_argument("goal", help="Text only. No project files or previous topics are sent.")
@@ -504,16 +473,18 @@ def build_parser() -> argparse.ArgumentParser:
     p_listen.add_argument("--limit", type=int, default=1, help="Maximum dispatch attempts, stop on error")
     p_listen.add_argument("--idle", type=int, default=60, help="Seconds to wait between notifications")
     p_listen.add_argument("--follow-up", action="store_true", help="Also review first-hop replies once")
-    p_serve = sub.add_parser("serve", help="Run the stdio MCP server for an AI coding client")
-    p_serve.add_argument(
-        "--agent",
-        default=None,
-        help="Client identifier (e.g. claude-code, codex, opencode, gemini-cli) for private notes and attribution",
-    )
-    p_serve.add_argument("--team-peer", help="Frozen roster peer ID; requires a supported --agent, no instance")
+    add_serve(sub)
 
     p_init = sub.add_parser("init", help="Initialize a starter PROJECT_CONTEXT.md and storage directories")
     p_init.add_argument("--force", action="store_true", help="Overwrite existing PROJECT_CONTEXT.md")
+
+    setup = sub.add_parser("setup", help="Print a ready-to-paste client configuration using this installation")
+    clients = ("claude-code", "cursor", "codex", "opencode", "gemini-cli")
+    setup.add_argument("client_format", metavar="CLIENT", choices=clients, help=", ".join(clients))
+    setup.set_defaults(installed=True, codex_batch=False, profile=None, archive_task=None,
+                       instance=None, isolated_instance=False)
+    setup.add_argument("--check", action="store_true", help="Test disposable stdio connections before printing")
+    setup.add_argument("--agent", help="Distinct identity for this connection (defaults to client name)")
 
     p_config = sub.add_parser(
         "config",
@@ -528,19 +499,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Opt in to unattended Codex status, handoff and draft tools only (generates TOML)",
     )
     p_config.add_argument("--agent", help="Agent identifier (defaults to the client format; generic keeps claude-code)")
-    for command in (p_config, p_serve):
-        # Parse existing deployments without presenting a mode picker.
-        command.add_argument("--profile", choices=("full", "handoff", "observe", "auto", "batch"),
-                             help=argparse.SUPPRESS)
-        identity = command.add_mutually_exclusive_group()
-        identity.add_argument("--instance", help="Stable per-agent role for private notes and independent feed cursors")
-        identity.add_argument("--isolated-instance", action="store_true",
-                              help="One worker per stdio process, with temporary private notes and context")
-        command.add_argument("--archive-task", help="Restrict the five context archive tools to one task")
+    connection_options(p_config)
     p_config.add_argument(
         "--format",
         dest="client_format",
-        choices=["claude-code", "cursor", "gemini-cli", "codex", "opencode", "generic"],
+        choices=[*clients, "generic"],
         default="claude-code",
         help="Client configuration format (default: claude-code)",
     )
@@ -714,7 +677,7 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(report, ensure_ascii=False, indent=2))
             return 0 if report["ok"] else 1
 
-        if args.command == "config":
+        if args.command in ("config", "setup"):
             pinned_project = (
                 Path(args.project).expanduser().resolve()
                 if args.project is not None and str(args.project).strip() not in ("", "auto")
@@ -736,6 +699,11 @@ def main(argv: list[str] | None = None) -> int:
                 profile=args.profile,
                 archive_task=args.archive_task,
             )
+            if args.command == "setup" and args.check:
+                from .doctor import diagnose
+                if not diagnose(args.project, args.exchange_dir, args.memory_dir)["ok"]:
+                    print("Preflight failed. Run hl doctor for details.", file=sys.stderr)
+                    return 1
             if isinstance(snippet, str):
                 print(snippet, end="")
             else:
@@ -815,18 +783,7 @@ def main(argv: list[str] | None = None) -> int:
             run(exchange, args, sys.stdin, sys.stdout)
             return 0
         if args.command == "serve":
-            if args.team_peer is not None and (args.isolated_instance or args.instance):
-                raise ValueError("team-peer does not use instance partitions")
-            options = {"profile": args.profile} if args.profile is not None else {}
-            if args.isolated_instance:
-                with TemporaryDirectory(prefix="ledger-worker-") as private_home:
-                    serve(exchange, client=args.agent, home=args.home, **options,
-                          instance="worker-" + uuid4().hex, archive_task=args.archive_task,
-                          private_home=private_home)
-            else:
-                serve(exchange, client=args.agent, home=args.home, **options,
-                      instance=args.instance, archive_task=args.archive_task, team_peer=args.team_peer)
-            return 0
+            return run_server(args, exchange, serve)
 
         if args.command == "init":
             brief_path = exchange.project / "PROJECT_CONTEXT.md"

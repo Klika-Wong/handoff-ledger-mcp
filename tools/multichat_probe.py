@@ -1,4 +1,4 @@
-"""Measure installed stdio controllers and distinct workers on macOS.
+"""Measure installed stdio controllers and distinct workers on macOS or Windows.
 
 Install psutil in the driver and both test environments. Supply an absolute path to the
 Python in each clean wheel environment. The only test-only operation is an
@@ -60,7 +60,12 @@ exec(sampler)
 CONTROLLER = """
 import json, sys
 from handoff_ledger_mcp.idle import Link
-from handoff_ledger_mcp.cli import mcp_main
+try:
+    from handoff_ledger_mcp.launcher import mcp_main
+except ModuleNotFoundError as exc:
+    if exc.name != "handoff_ledger_mcp.launcher":
+        raise
+    from handoff_ledger_mcp.cli import mcp_main
 forward = Link.forward
 def probe(self, raw):
     if raw in (b'@suspend\\n', b'@pid\\n'):
@@ -83,10 +88,15 @@ class Client:
         self.name = f"probe{number}"
         self.seq = 0
         self.frames = Queue()
+        env = dict(PATH=os.defpath, HOME=str(root.parent), PYTHONUTF8="1")
+        if os.name == "nt":
+            env.update(SystemRoot=os.environ["SystemRoot"], USERPROFILE=str(root.parent),
+                       PATH=os.environ["PATH"], TEMP=str(root.parent), TMP=str(root.parent))
+            (root.parent / "AppData" / "Local").mkdir(parents=True, exist_ok=True)
         self.proc = subprocess.Popen(
             [python, "-c", prelude + CONTROLLER, "serve", "--agent", self.name],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, cwd=root,
-            env=dict(PATH=os.defpath, HOME=str(root.parent), PYTHONUTF8="1"),
+            env=env,
         )
         Thread(target=self.pump, daemon=True).start()
 
@@ -161,7 +171,17 @@ def memory(clients):
     controllers = {c.proc.pid for c in clients}
     workers = {c.worker() for c in clients} - {None}
     samples = []
-    for pid in controllers | workers:
+    pids = controllers | workers
+    if os.name == "nt":
+        # A Windows venv launcher forwards to another interpreter. Include
+        # both, plus any console host, and count shared workers only once.
+        for pid in controllers:
+            pids.update(child.pid for child in psutil.Process(pid).children(recursive=True))
+    for pid in pids:
+        if os.name == "nt":
+            mem = psutil.Process(pid).memory_full_info()
+            samples.append([mem.uss, mem.rss, mem.private])
+            continue
         request = clients[0].folder / f"{pid}.request"
         output = request.with_suffix(".result")
         request.touch()
@@ -173,7 +193,8 @@ def memory(clients):
         samples.append(json.loads(output.read_text()))
         output.unlink()
     return dict(controllers=len(controllers), workers=len(workers),
-                uss=sum(s[0] for s in samples), rss=sum(s[1] for s in samples))
+                uss=sum(s[0] for s in samples), rss=sum(s[1] for s in samples),
+                **({"private": sum(s[2] for s in samples), "processes": len(pids)} if os.name == "nt" else {}))
 
 
 def measure(python, count, cycles):
@@ -183,7 +204,7 @@ def measure(python, count, cycles):
         subprocess.run(["git", "init", "-q"], check=True, cwd=root)
         clients = []
         for n in range(count):
-            client = Client(python, root, n, not cycles)
+            client = Client(python, root, n, not cycles and os.name != "nt")
             stack.callback(client.close)
             clients.append(client)
         with ThreadPoolExecutor(max_workers=count) as pool:
@@ -223,10 +244,31 @@ def measure(python, count, cycles):
         return result
 
 
+def launch_times(python, cycles):
+    """New controller and new worker, through the first successful business reply."""
+    samples = []
+    for _ in range(cycles):
+        with tempfile.TemporaryDirectory() as folder, ExitStack() as stack:
+            root = Path(folder).resolve() / "repo"
+            root.mkdir()
+            subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+            start = monotonic()
+            client = Client(python, root, 0, False)
+            stack.callback(client.close)
+            client.start()
+            samples.append(round((monotonic() - start) * 1000, 3))
+            worker = psutil.Process(client.worker())
+            stack.close()
+            stopped([worker])
+    return dict(launch=dict(cycles=cycles, median_ms=statistics.median(samples),
+                            p95_ms=sorted(samples)[math.ceil(.95 * cycles)-1], samples_ms=samples))
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("python", type=Path, nargs="+")
     ap.add_argument("--cycles", default=20, type=int)
+    ap.add_argument("--launch", action="store_true", help="Also measure new-client startup")
     args = ap.parse_args()
     if args.cycles <= 0:
         ap.error("--cycles must be positive")
@@ -237,6 +279,8 @@ if __name__ == "__main__":
             text=True).strip()
         print(json.dumps({"build_index": i, "platform": platform.platform(),
                           "python_mcp_package": version}), flush=True)
+        if args.launch:
+            print(json.dumps(launch_times(interpreter.absolute(), args.cycles)), flush=True)
         for count in (1, 2, 3):
             print(json.dumps(measure(interpreter.absolute(), count, 0)), flush=True)
         for count in (1, 2):
