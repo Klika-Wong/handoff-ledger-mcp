@@ -92,11 +92,12 @@ def _config_snippet(
             f"args = [{quoted_args}]\n"
             f"{permissions}"
         )
-    if client_format in ("opencode", "opencode-v2"):
+    if client_format in ("opencode", "opencode-v1", "opencode-v2"):
         local = {"type": "local", "command": [command, *args]}
         if client_format == "opencode-v2":
             return {"mcp": {"servers": {"handoff-ledger": local}}}
-        # Preserve the original config --format opencode contract for V1.
+        # OpenCode 2.4.2 (and OpenCode 1) still discovers the v1 flat map.
+        # Keep this explicit: v1 accepts enabled; v2 uses disabled and mcp.servers.
         return {"mcp": {"handoff-ledger": {**local, "enabled": True}}}
     return {
         "mcpServers": {
@@ -505,7 +506,7 @@ def build_parser() -> argparse.ArgumentParser:
         dest="client_format",
         choices=[*clients, "opencode-v2", "generic"],
         default="claude-code",
-        help="Client configuration format (opencode for V1, opencode-v2 for V2)",
+        help="Client configuration format (opencode/opencode-v1 for OpenCode 2.4.2 and V1; opencode-v2 for newer V2)",
     )
 
     sub.add_parser("status", help="List active handoff threads and formal tasks for the bound project")
@@ -688,8 +689,9 @@ def main(argv: list[str] | None = None) -> int:
                 raise ConnectorError("--codex-batch requires --format codex")
             fmt = args.client_format
             if args.command == "setup" and fmt == "opencode":
-                fmt = "opencode-v2"
-            default_agent = {"generic": "claude-code", "opencode-v2": "opencode"}.get(fmt, fmt)
+                # OpenCode 2.4.2 -- including --standalone mcp list -- reads the flat v1 map.
+                fmt = "opencode-v1"
+            default_agent = {"generic": "claude-code", "opencode-v1": "opencode", "opencode-v2": "opencode"}.get(fmt, fmt)
             snippet = _config_snippet(
                 pinned_project,
                 args.agent or default_agent,
