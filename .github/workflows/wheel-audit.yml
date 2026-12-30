@@ -1,0 +1,57 @@
+name: Installed wheel and conversation measurements
+on:
+  push:
+    branches: [codex/issue-audit-macos-1230]
+permissions:
+  contents: read
+jobs:
+  wheel:
+    runs-on: macos-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: b937935c54e6efc5f646906a3a3713853f76a4c2
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install two immutable wheels outside the repository
+        run: |
+          set -eu
+          sw_vers
+          uname -m
+          mkdir "$RUNNER_TEMP/base" "$RUNNER_TEMP/cases"
+          git archive fd61eb1559ddbfec1b7f9bbbb121ca8c9f89a4b4 | tar -x -C "$RUNNER_TEMP/base"
+          git archive HEAD tests examples tools | tar -x -C "$RUNNER_TEMP/cases"
+          for version in base current; do
+            source_dir="$RUNNER_TEMP/base"
+            if [ "$version" = current ]; then source_dir="$GITHUB_WORKSPACE"; fi
+            envdir="$RUNNER_TEMP/venv-$version"
+            python -m venv "$envdir"
+            "$envdir/bin/python" -m pip wheel --no-deps -w "$envdir" "$source_dir"
+            "$envdir/bin/python" -m pip install "$envdir"/*.whl mcp==2.4.1 psutil==7.2.2 'tiktoken>=0.9,<1'
+          done
+      - name: Active and idle memory, cold and warm responses
+        run: |
+          cd "$RUNNER_TEMP/cases"
+          "$RUNNER_TEMP/venv-current/bin/python" tools/multichat_probe.py "$RUNNER_TEMP/venv-base/bin/python" "$RUNNER_TEMP/venv-current/bin/python" --cycles 20
+      - name: Installed package, CLI and examples
+        if: success() || failure()
+        run: |
+          source "$RUNNER_TEMP/venv-current/bin/activate"
+          cd "$RUNNER_TEMP/cases"
+          python -c 'import sys, pathlib, handoff_ledger_mcp as m; assert pathlib.Path(m.__file__).is_relative_to(sys.prefix)'
+          hl doctor
+          hl team --help
+          handoff-ledger-mcp --help
+          for demo in handoff_demo direction_demo resume_demo roles_demo offline_exchange_demo context_benchmark; do python "examples/$demo.py"; done
+          python tools/catalog_budget.py
+          python tools/archive_stress.py
+      - name: All tests outside the checkout
+        if: success() || failure()
+        run: |
+          cd "$RUNNER_TEMP/cases"
+          "$RUNNER_TEMP/venv-current/bin/python" -m unittest discover -s tests -v
+
