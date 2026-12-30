@@ -1,6 +1,10 @@
 # Changelog · 版本记录
 
-## Unreleased · 尚未发布
+## Handoff Ledger MCP 0.9.0-rc.1 · GitHub 候选版
+
+- 兼容的 stdio 会话共享工作进程，保留独立身份、工具目录与取消状态。Compatible stdio sessions share workers while retaining per-connection identities, catalogs and cancellation.
+- 有同伴在线时唤醒更快。完全冷启动较慢，空闲内存略增。Warm wake-up is faster with an active sibling. Fully cold starts are slower and idle memory is slightly higher. [Measurements](https://github.com/Klika-Wong/handoff-ledger-mcp/issues/42)
+- 修复 Windows 并发启动时的竞争。Fixed a race between simultaneous Windows launches.
 
 - Windows 作业对象内的控制器只在本进程的连接之间共享工作进程，避免一个客户端退出时中断另一个客户端。Windows controllers running inside a Job Object share workers only within that controller, so closing one client cannot reap another client's worker.
 
