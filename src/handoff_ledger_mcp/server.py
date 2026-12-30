@@ -8,19 +8,15 @@ from typing import Annotated, Any
 from mcp.types import ToolAnnotations
 from pydantic import Field, StrictInt
 
-from . import artifact_verifier, catchup, integrity, peers, team
+from . import artifact_verifier, integrity, peers, team
 from .agent_memory import binding, client_store, pool_directories
 from .brief import read_brief
 from .sync import conditional
-from .context_archive import ContextArchive
-from .context_budget import compact_handoff, memory_budget
 from .context_routes import ContextRouteError
 from .evidence import EvidenceError
 from .exchange import ConnectorError, Exchange
 from .memory_flow import MemoryFlow, MemoryFlowError, _unlinked
 from .pool_import import PoolImportError, scan_pool_tree
-from .recall import active_rows, proposal_hints, recall
-from .resume import resume
 from .schemas import (
     ContextBlockOutput,
     ContextCaptureOutput,
@@ -248,7 +244,8 @@ def build_server(
     def _memory() -> MemoryFlow:
         return MemoryFlow(str(exchange.project), memory_dir=memory_dir)
 
-    def _archive() -> ContextArchive:
+    def _archive():
+        from .context_archive import ContextArchive
         if private_home is not None:
             return ContextArchive(private_store())
         return ContextArchive(str(exchange.project), memory_dir=memory_dir)
@@ -389,6 +386,8 @@ def build_server(
         task_resume to resume a single topic, or memory_search for keyword queries and omitted decisions. Tolerates a
         missing brief (available=false) and logs one local memory-read audit entry.
         """
+        from .context_budget import memory_budget
+        from .recall import recall
         budget = (
             memory_budget({}, question, remaining_chars=remaining_chars, usage=context_usage)
             if question or remaining_chars is not None or context_usage is not None
@@ -608,6 +607,10 @@ def build_server(
         truncated entries. Non-destructive local read logging one memory-read audit entry; fails if task_id is unknown
         or mutates mid-read. Candidates and historical notes never authorize actions.
         """
+        from . import catchup
+        from .context_budget import compact_handoff, memory_budget
+        from .recall import recall
+        from .resume import resume
         result = resume(exchange, task_id)
         if auto:
             result["project"] = str(exchange.project)
@@ -805,6 +808,7 @@ def build_server(
         if decisions_only:
             if query or entry_id is not None or stage != "active" or offset < 0 or not 1 <= limit <= 50:
                 raise ValueError("decision pages require active stage, offset >= 0 and limit 1..50 only")
+            from .recall import active_rows
             rows = [r for r in active_rows(_memory(), task_id)
                     if r["scope"] == scope and r["kind"] in ("decision", "agreement")]
             result = dict(entries=rows[offset:offset + limit], total=len(rows), stage=stage,
@@ -862,6 +866,7 @@ def build_server(
             payload["identifiers"] = integrity.identifiers(identifiers or [], body)
         elif identifiers is not None:
             raise ValueError("identifiers require task_id")
+        from .recall import proposal_hints
         hints = proposal_hints(memory, title, body, kind, payload.get("scope", "project"))
         event = memory.append_event(
             actor=client or actor or "worker",

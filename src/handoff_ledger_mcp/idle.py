@@ -48,10 +48,10 @@ class _WorkerPipe:
 
 def _worker():
     # Read a private bootstrap frame before handing the original pipe to the SDK.
-    from .exchange import Exchange
+    from .runtime import _load_worker
+    Exchange, serve = _load_worker()
     config = json.loads(sys.stdin.buffer.readline())
     exchange = Exchange(**config["project"])
-    from .server import serve
     sys.stdout.buffer.write(_READY)
     sys.stdout.buffer.flush()
     state = {}

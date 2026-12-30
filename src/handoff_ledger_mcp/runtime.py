@@ -8,7 +8,7 @@ from pathlib import Path
 import site
 import subprocess
 import sys
-from threading import Condition, Thread
+from threading import Condition, Lock, Thread
 from time import monotonic, sleep
 
 from .idle import _READY, _SETTLED, _STATE, _encode
@@ -334,12 +334,36 @@ class _Streams:
         pass
 
 
+_import_lock = Lock()
+_worker_api = None
+
+
+def _load_worker():
+    # Only inside a fresh worker. Building the SDK schemas allocates many
+    # long-lived objects. Avoid repeatedly scanning them during import.
+    global _worker_api
+    import gc
+    with _import_lock:
+        if _worker_api is not None:
+            return _worker_api
+        enabled = gc.isenabled()
+        try:
+            if enabled:
+                gc.disable()
+            from .exchange import Exchange
+            from .server import serve
+            _worker_api = (Exchange, serve)
+            return _worker_api
+        finally:
+            if enabled:
+                gc.enable()
+
+
 def _session(pipe):
     pipe.send_bytes(b"open")
     if not pipe.poll(5):
         return
-    from .exchange import Exchange
-    from .server import serve
+    Exchange, serve = _load_worker()
     config = json.loads(pipe.recv_bytes())
     exchange = Exchange(**config["project"])
     state = {}
