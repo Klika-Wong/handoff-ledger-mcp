@@ -1,0 +1,97 @@
+name: Ledger release checks without macOS
+on:
+  push:
+    branches: [codex/ledger-rc3-acceptance]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python-version: ["3.12", "3.10", "3.11", "3.13"]
+        sdk: ["mcp==1.30.0", "mcp>=2,<3"]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 3ba595b58d688198f7c1f1731591f8d7eb5be023
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Test installed package
+        shell: bash
+        run: bash .github/test-package.sh "${{ matrix.sdk }}"
+  discovery:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        sdk: ["mcp==1.30.0", "mcp>=2,<3"]
+    env:
+      PYTHONUTF8: '1'
+      OPENCODE_DISABLE_AUTOUPDATE: 'true'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 3ba595b58d688198f7c1f1731591f8d7eb5be023
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: python -m pip install -q . "${{ matrix.sdk }}"
+      - run: npm install -g @opencode/cli@2.4.2 --no-audit --no-fund
+      - shell: bash
+        run: |
+          opencode --version
+          cd "$RUNNER_TEMP"
+          mkdir "project test"
+          cd "project test"
+          git init -q
+          git -c user.name=Fixture -c user.email=test@example.invalid commit -q --allow-empty -m "Disposable project"
+          if [ "${{ matrix.sdk }}" = "mcp==1.30.0" ]; then
+            python -m handoff_ledger_mcp --project . setup opencode --opencode-legacy > opencode.json
+          else
+            python -m handoff_ledger_mcp --project . setup opencode > opencode.json
+          fi
+          for i in {1..12}; do
+            opencode mcp list | tee service.log
+            if grep -Eq 'handoff-ledger.*connected' service.log && test -d .handoff-ledger; then exit 0; fi
+            sleep 3
+          done
+          exit 1
+  timing:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 3ba595b58d688198f7c1f1731591f8d7eb5be023
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: eab90a6d02a3ae7915a80a6be46317c7979287af
+          path: released
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: |
+          python -m venv a
+          python -m venv b
+          a/Scripts/python.exe -m pip install -q ./released mcp==2.4.1 psutil
+          b/Scripts/python.exe -m pip install -q . mcp==2.4.1 psutil
+          b/Scripts/python.exe -c "from handoff_ledger_mcp.runtime import _job_owner;print('private job:',_job_owner() is not None)"
+          b/Scripts/python.exe tools/multichat_probe.py a/Scripts/python.exe b/Scripts/python.exe --abba --cycles 15 --report abba.jsonl
+          if ($LASTEXITCODE) {exit $LASTEXITCODE}
+          b/Scripts/python.exe -c "import sys;sys.path.insert(0,'tools');from multichat_probe import idle_wake;from pathlib import Path;print(idle_wake(Path(sys.executable),90))"
