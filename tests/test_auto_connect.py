@@ -51,6 +51,40 @@ class Projects(unittest.TestCase):
         self.invoke(*flags, success=False)
         self.assertEqual(path.read_bytes(), b"- insert: []")
 
+    def test_stateless_start_requires_a_matching_success_and_runs_once(self):
+        link = Link(Mock(), {}, io.BytesIO())
+        ready = Mock()
+        link.on_ready = ready
+        def reply(frame):
+            link._responses(Mock(stdout=[json.dumps(dict(frame, jsonrpc="2.0")).encode() + b"\n"]))
+        link.inflight.add(1)
+        reply(dict(id=2, result={}))
+        reply(dict(id=1, error={"code": -32601}))
+        ready.assert_not_called()
+        for key in ("first", 3):
+            link.inflight.add(key)
+            reply(dict(id=key, result={"tools": []}))
+        ready.assert_called_once_with()
+        self.assertTrue(link.stateless)
+
+    def test_classic_start_accepts_pipelining_without_an_extra_frame(self):
+        for pipelined in (True, False):
+            link = Link(Mock(), {}, io.BytesIO())
+            link.process = Mock(stdin=io.BytesIO())
+            ready = Mock()
+            link.on_ready = ready
+            link.forward(b'{"jsonrpc":"2.0","id":1,"method":"initialize"}\n')
+            def notify():
+                link.forward(b'{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
+            if pipelined:
+                notify()
+            ready.assert_not_called()
+            link._responses(Mock(stdout=[b'{"jsonrpc":"2.0","id":1,"result":{}}\n']))
+            if not pipelined:
+                ready.assert_not_called()
+                notify()
+            ready.assert_called_once_with()
+
     def test_default_setup_is_print_only(self):
         self.assertIn("mcp_servers", self.invoke("setup", "codex"))
         self.assertEqual(list(self.root.iterdir()), [])
