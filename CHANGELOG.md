@@ -1,5 +1,15 @@
 # Changelog · 版本记录
 
+## Handoff Ledger MCP 0.9.0-rc.4
+
+- 首次汇集按批次保存 Git 版本，每条事件仍独立落盘。中断后下次连接继续导入，已保存的条目不会重复。DeepSeek Harness 支持按项目加载独立配置。
+- Incremental imports reuse a locked event history and save one Git checkpoint per changed batch. Each event is flushed separately. DeepSeek Harness can load a project-only overlay.
+
+- 新增可选的项目级 stdio 接入。安装前验证项目、身份和工具列表，同名配置冲突时保留原文件。专属工作进程在转发首帧前启动失败可重试一次。
+- 可从指定项目来源增量汇集候选记忆，连接时与后续每分钟检查一次。支持 WorkBuddy 和 DeepSeek Harness 的项目记忆目录。
+- Opt-in project setup verifies the stdio handshake and binding before installing. Retry a failed dedicated bootstrap once, never replay a business request.
+- Collect changed project notes as review candidates on connect and at one-minute intervals. No global history scan, auto-approval or public sharing.
+
 ## Handoff Ledger MCP 0.9.0-rc.3
 
 - Windows 冷启动和空闲唤醒时并行加载 SDK 的传输依赖。单连接在 Windows Job 中直接创建专属工作进程，嵌入式多连接仍可共享。空闲释放、身份绑定和禁止重放业务请求的约束保持不变。

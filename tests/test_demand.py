@@ -26,6 +26,8 @@ class Demand(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.project = Path(tmp.name) / "project"
         self.project.mkdir()
+        # Keep auto-discovery inside this fixture even when TEMP is in another Git tree.
+        (self.project / ".git").mkdir()
         self.x = Exchange(self.project)
         self.home = self.project.parent / "home"
 

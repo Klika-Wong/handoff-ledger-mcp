@@ -574,7 +574,7 @@ class MemoryFlow:
 
     def _append_raw(self, *, actor, event_type, kind, payload, entry_id=None,
                     evidence=None, fact_time="unknown", scope="project",
-                    grant=None, commit=True):
+                    grant=None, commit=True, seq=None):
         # Both callers hold the store writer lock through validation and fsync.
         actor_text = str(actor).strip()
         if not actor_text:
@@ -599,7 +599,7 @@ class MemoryFlow:
             raise MemoryFlowError("payload and evidence must be JSON serializable") from exc
         event = {
             "event_id": uuid.uuid4().hex,
-            "seq": self._next_seq(),
+            "seq": self._next_seq() if seq is None else seq,
             "ts": _iso(self._now()),
             "scope": scope or "project",
             "entry_id": entry_id,
@@ -639,6 +639,32 @@ class MemoryFlow:
     @_serialized
     def append_event(self, actor, event_type, kind, payload, *, entry_id=None,
                      evidence=None, fact_time="unknown", grant_token=None):
+        return self._append_checked(actor, event_type, kind, payload, entry_id=entry_id,
+                                    evidence=evidence, fact_time=fact_time, grant_token=grant_token)
+
+    @contextmanager
+    def _import_writer(self):
+        """Bounded sync only. Hold one writer lease and fsync every event before checkpointing."""
+        with _writer_lock(self):
+            events = self._load_events()
+            initial = len(events)
+            git = self.settings.get("version_control", "git") == "git"
+
+            def append(actor, event_type, kind, payload, *, entry_id):
+                event = self._append_checked(actor, event_type, kind, payload, entry_id=entry_id,
+                                             history=events, commit=not git)
+                events.append(event)
+                return event
+
+            try:
+                yield events, append
+            finally:
+                # A disconnected client may already have saved part of this batch.
+                if git and len(events) != initial:
+                    self._version_control_commit(f"import {len(events) - initial} memory events")
+
+    def _append_checked(self, actor, event_type, kind, payload, *, entry_id=None,
+                        evidence=None, fact_time="unknown", grant_token=None, history=None, commit=True):
         if not isinstance(event_type, str) or event_type not in EVENT_TYPES:
             raise MemoryFlowError(f"unsupported event type: {event_type!r}")
         if not isinstance(kind, str) or kind not in KINDS:
@@ -648,7 +674,7 @@ class MemoryFlow:
         if not isinstance(payload, dict):
             raise MemoryFlowError("payload must be a JSON object")
 
-        events = self._load_events()
+        events = self._load_events() if history is None else history
         entries = self._project_events(events)
 
         if event_type in ("capture", "import"):
@@ -712,7 +738,8 @@ class MemoryFlow:
             fact_time=fact_time,
             scope=scope.strip(),
             grant=grant,
-            commit=True,
+            commit=commit,
+            seq=None if history is None else (history[-1]["seq"] + 1 if history else 1),
         )
 
     # -- 投影 --------------------------------------------------------------

@@ -92,12 +92,19 @@ class Link:
         private = self.single_stdio and _job_owner() is not None
         proc = None if private else connect(config)
         if proc is None or not proc.ready():
-            proc = self._dedicated(config)
-            if proc.stdout.readline().rstrip() != _READY.rstrip():
-                proc.stdin.close()
-                proc.stdout.close()
-                proc.wait()
-                raise RuntimeError("Ledger worker startup failed")
+            # A transient failure is safe to retry only before forwarding any client frame.
+            for attempt in range(2):
+                proc = None
+                try:
+                    proc = self._dedicated(config)
+                    if proc.stdout.readline().rstrip() == _READY.rstrip():
+                        break
+                except OSError:
+                    pass
+                if proc is not None:
+                    self._discard(proc)
+                if attempt:
+                    raise RuntimeError("Ledger worker startup failed twice")
         # Never retry a handshake or business frame after this point.
         self.process = proc
         self._attach(proc)
@@ -114,9 +121,25 @@ class Link:
             [sys.executable, "-I", "-B", "-c", code, root, user_site if user_site in sys.path else ""],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, close_fds=True,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        proc.stdin.write(_encode(config))
-        proc.stdin.flush()
+        try:
+            proc.stdin.write(_encode(config))
+            proc.stdin.flush()
+        except (OSError, ValueError):
+            self._discard(proc)
+            raise
         return proc
+
+    @staticmethod
+    def _discard(proc):
+        from contextlib import suppress
+        for stream in (proc.stdin, proc.stdout):
+            with suppress(OSError):
+                stream.close()
+        try:
+            proc.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
 
     def _attach(self, proc):
         if self.snapshot is not None and self.hello:
@@ -246,7 +269,7 @@ class Link:
             observe_safely(self.exchange, self.snapshot["watching"])
 
 
-def serve(exchange, *, idle_seconds=IDLE, **options):
+def serve(exchange, *, idle_seconds=IDLE, sync_memory=None, **options):
     # A bounded queue applies backpressure. No SDK imports on the idle side.
     incoming = Queue(maxsize=2)
 
@@ -259,6 +282,10 @@ def serve(exchange, *, idle_seconds=IDLE, **options):
         finally:
             incoming.put(None)
 
+    collector = None
+    if sync_memory:
+        from .collect import Collector
+        collector = Collector(exchange.project, exchange.memory_dir_name, sync_memory)
     link = Link(exchange, options, sys.stdout.buffer, single_stdio=True)
     Thread(target=read, daemon=True).start()
     deadline = monotonic() + CHECK
@@ -277,12 +304,17 @@ def serve(exchange, *, idle_seconds=IDLE, **options):
             if packet is None:
                 break
             link.forward(packet)
+            if (collector and collector.thread.ident is None and link.handshake_ok
+                    and link.initialized):
+                collector.thread.start()
             del packet
             if monotonic() >= deadline:
                 link.idle(idle_seconds)
                 link.observe()
                 deadline = monotonic() + CHECK
     finally:
+        if collector:
+            collector.close()
         if link.process:
             proc = link.process
             link.close()

@@ -50,7 +50,9 @@ def _config_snippet(
     isolated_instance: bool = False,
     profile: str | None = None,
     idle_seconds: int | None = None,
-) -> dict | str:
+    sources=(),
+    install_args=None,
+) -> dict | list | str:
     binding(agent, instance, archive_task)
     command = sys.executable if installed else "uvx"
     args = ["-m", "handoff_ledger_mcp"] if installed else ["handoff-ledger-mcp"]
@@ -78,6 +80,12 @@ def _config_snippet(
     if archive_task:
         args += ["--archive-task", archive_task]
 
+    for source in sources:
+        args.extend(["--sync-memory", source])
+    if install_args is not None:
+        # An installed client must never import a Python module from its project.
+        args.insert(0, "-I")
+        install_args.extend(args)
     if client_format == "codex":
         quoted_args = ", ".join(json.dumps(item, ensure_ascii=False) for item in args)
         permissions = ""
@@ -92,6 +100,12 @@ def _config_snippet(
             f"args = [{quoted_args}]\n"
             f"{permissions}"
         )
+    if client_format == "deepseek":
+        # JSON is also valid YAML. Only load this overlay for the selected project.
+        config = dict(serverName="handoff_ledger", transport="stdio", command=command,
+                      args=args, failOnStartupError=True)
+        return [dict(insert=[dict(id="handoff-ledger", name="@deepseek-ai/dsh-mcp-client",
+                                  config=config)])]
     if client_format in ("opencode", "opencode-v1", "opencode-v2"):
         local = {"type": "local", "command": [command, *args]}
         if client_format == "opencode-v2":
@@ -479,13 +493,17 @@ def build_parser() -> argparse.ArgumentParser:
 
     setup = sub.add_parser("setup", help="Print a ready-to-paste client configuration using this installation")
     clients = ("claude-code", "cursor", "codex", "opencode", "gemini-cli")
-    setup_clients = (*clients, "opencode-v1", "opencode-v2")
+    setup_clients = (*clients, "opencode-v1", "opencode-v2", "workbuddy", "antigravity", "deepseek")
     setup.add_argument("client_format", metavar="CLIENT", choices=setup_clients, help=", ".join(setup_clients))
     setup.add_argument("--opencode-legacy", action="store_true",
                        help="OpenCode 2 only: skip protocol probing for a classic MCP server (SDK 1.x)")
     setup.set_defaults(installed=True, codex_batch=False, profile=None, archive_task=None,
                        instance=None, isolated_instance=False)
     idle_option(setup)
+    setup.add_argument("--install", action="store_true",
+                       help="Verify project and identity over stdio, then merge one local client entry")
+    setup.add_argument("--sync-memory", action="append", default=[], metavar="SOURCE",
+                       help="Opt in one project memory file or directory per flag")
     setup.add_argument("--check", action="store_true", help="Test disposable stdio connections before printing")
     setup.add_argument("--agent", help="Distinct identity for this connection (defaults to client name)")
 
@@ -601,6 +619,8 @@ def build_parser() -> argparse.ArgumentParser:
     for action in (export, restore):
         action.add_argument("--pool", choices=["local", "parent", "public"], required=True)
 
+    collect = mem_sub.add_parser("sync", help="Import changed project sources as review candidates")
+    collect.add_argument("sources", nargs="+")
     p_mem_import = mem_sub.add_parser("import", help="Import discovered agent memory files as candidates")
     p_mem_import.add_argument("paths", nargs="*", help="Discovered paths to import (omit with --all to import all)")
     p_mem_import.add_argument("--all", action="store_true", help="Import all discovered project sources")
@@ -639,7 +659,9 @@ def build_parser() -> argparse.ArgumentParser:
 
 def serve(*args, **kwargs):
     """Keep the CLI entry point available without loading the SDK for local commands."""
-    if kwargs.get("profile") is None and __package__ + ".server" not in sys.modules and sys.stdin is sys.__stdin__:
+    if kwargs.get("sync_memory") and sys.stdin is not sys.__stdin__:
+        raise ValueError("memory sync requires native stdio")
+    if kwargs.get("sync_memory") or (kwargs.get("profile") is None and __package__ + ".server" not in sys.modules and sys.stdin is sys.__stdin__):
         from .idle import serve as start_server
     else:
         kwargs.pop("idle_seconds", None)
@@ -696,6 +718,14 @@ def main(argv: list[str] | None = None) -> int:
             if legacy and fmt != "opencode-v2":
                 raise ConnectorError("--opencode-legacy requires setup opencode or opencode-v2")
             default_agent = {"generic": "claude-code", "opencode-v1": "opencode", "opencode-v2": "opencode"}.get(fmt, fmt)
+            sources = getattr(args, "sync_memory", None) or []
+            install_args = [] if getattr(args, "install", False) else None
+            if sources or install_args is not None:
+                from .paths import bound_project
+                pinned_project = bound_project(args.project)
+            if sources:
+                from .collect import selections
+                sources = selections(sources)
             snippet = _config_snippet(
                 pinned_project,
                 args.agent or default_agent,
@@ -710,6 +740,7 @@ def main(argv: list[str] | None = None) -> int:
                 profile=args.profile,
                 archive_task=args.archive_task,
                 idle_seconds=getattr(args, "idle_seconds", None),
+                sources=sources, install_args=install_args,
             )
             if legacy:
                 snippet["mcp"]["servers"]["handoff-ledger"]["protocol"] = "legacy"
@@ -718,6 +749,9 @@ def main(argv: list[str] | None = None) -> int:
                 if not diagnose(args.project, args.exchange_dir, args.memory_dir)["ok"]:
                     print("Preflight failed. Run hl doctor for details.", file=sys.stderr)
                     return 1
+            if install_args is not None:
+                from .connect_project import install
+                snippet = install(pinned_project, fmt, snippet, install_args, args.agent or default_agent)
             if isinstance(snippet, str):
                 print(snippet, end="")
             else:
@@ -1068,6 +1102,12 @@ def main(argv: list[str] | None = None) -> int:
                 else:
                     result = import_to_project(pool, args.paths, source_scope=args.pool,
                                                memory_flow=mf, as_candidate=True)
+            elif args.memory_command == "sync":
+                from .collect import sync
+                result = sync(mf, args.sources)
+                if result["errors"]:
+                    print(json.dumps(result, ensure_ascii=False, indent=2))
+                    return 1
             elif args.memory_command == "discover":
                 result = {"project": str(exchange.project), "sources": discover(exchange.project)}
             elif args.memory_command == "import":
