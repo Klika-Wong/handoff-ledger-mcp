@@ -76,6 +76,20 @@ Codex / Cursor (MCP)┘                    ▲
                                          └── 你在终端：hl approve / hl review / hl direct
 ```
 
+## 项目自动连接与增量记忆
+
+在可信项目中，使用长期保留的虚拟环境安装本版本。命令中的点代表当前工作目录。前两行分别演示单次汇集和客户端接入，可独立使用。第三行查看候选。
+
+```sh
+hl --project . memory sync AGENTS.md .codex/memories
+hl --project . setup codex --install --sync-memory AGENTS.md --sync-memory .codex/memories
+hl --project . memory list --stage candidate
+```
+
+安装前会启动本地 stdio 服务，检查握手、工具、项目路径和客户端身份，可能在项目下初始化账本。检查通过才合并配置。重载客户端并按需确认项目信任。启动服务无需固定端口。项目移动或解释器失效后应检查旧条目并重新接入。配置包含本机绝对路径，请勿提交到共享仓库。
+
+省略 `--install` 时只打印配置。省略 `--sync-memory` 时不自动采集。每个参数只授权一个项目内来源。新文件、修订与重复内容的处理方式见[接入与停用](docs/setup.zh-CN.md#自动接入)。
+
 ## 一分钟接入
 
 已有独立安装时，运行 `hl setup codex --check`。它先在临时项目测试两个本地 MCP 进程，成功后只向标准输出写出配置，不修改客户端文件。可将 `codex` 换成 `claude-code`、`cursor`、`opencode` 或 `gemini-cli`。见[安装与双端验证](docs/setup.zh-CN.md)。

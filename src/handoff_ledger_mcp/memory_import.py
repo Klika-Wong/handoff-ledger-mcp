@@ -31,6 +31,8 @@ LOCATIONS: tuple[tuple[str, str], ...] = (
     ("GitHub Copilot", ".github/copilot-instructions.md"),
     ("Windsurf", ".windsurf/rules/*.md"),
     ("Cline", ".clinerules/*.md"),
+    ("WorkBuddy", ".workbuddy/memory/*.md"),
+    ("DeepSeek Harness", ".dsh/memory/*.md"),
     ("Antigravity", ".antigravity/memory/*.md"),
 )
 MAX_SOURCE_BYTES = 1024 * 1024
@@ -120,6 +122,10 @@ def discover(project: str | Path) -> list[dict[str, str]]:
 
 def parse_sections(path: Path, project: Path):
     """Yield ``(heading, start_line, body)`` blocks after rejecting credentials/links."""
+    yield from _sections(path, project, _read_source(path))
+
+
+def _read_source(path):
     _unlinked(path)
     if not path.is_file() or path.stat().st_nlink != 1:
         raise ValueError("source must be a regular non-hardlinked file")
@@ -127,6 +133,10 @@ def parse_sections(path: Path, project: Path):
         raw = stream.read(MAX_SOURCE_BYTES + 1)
     if len(raw) > MAX_SOURCE_BYTES:
         raise ValueError("source exceeds 1 MiB limit")
+    return raw
+
+
+def _sections(path, project, raw):
     content = raw.decode("utf-8-sig")
     if path.parent == codex_summaries():
         header = next(
@@ -176,8 +186,23 @@ def import_selected(memory: MemoryFlow, selected: list[str]) -> dict:
         or not all(isinstance(p, str) and p in allowed for p in selected)
     ):
         raise ValueError("selected paths must come from discover(project)")
+    from .runner_lock import _exclusive_runner_lock
+    with _exclusive_runner_lock(memory.root / "import.lock"):
+        return _import_sources(memory, {path: (allowed[path], None) for path in selected})
+
+
+def _import_sources(memory, inputs, *, stop=None):
+    """Caller holds import.lock. Lazy read manual imports, reuse verified sync bytes."""
     result: dict = dict(added=0, updated=0, duplicate=0, review=0, errors=[])
-    events = memory._load_events()
+    if not inputs:
+        return result
+    if all(blocks is not None for _, blocks in inputs.values()):
+        with memory._import_writer() as (events, append):
+            return _save_sources(memory, inputs, result, events, append, stop)
+    return _save_sources(memory, inputs, result, memory._load_events(), memory.append_event, stop)
+
+
+def _save_sources(memory, inputs, result, events, append, stop):
     latest: dict[tuple[str, str], str] = {}
     origins: dict[str, list[dict]] = {}
     headings: dict[str, set[str]] = {}
@@ -190,28 +215,32 @@ def import_selected(memory: MemoryFlow, selected: list[str]) -> dict:
         src = origins[eid][-1]
         latest[(src["path"], src["anchor"])] = eid
         headings.setdefault(src["heading"], set()).add(eid)
-    for relative in dict.fromkeys(selected):
-        try:
-            if relative.startswith("@codex/"):
-                path = codex_summaries() / Path(relative).name
-            elif relative.startswith("@claude/"):
-                directory = claude_directory(memory.project)
-                if directory is None:
-                    raise ValueError("Claude project memory directory is no longer available")
-                path = directory / Path(relative).name
-            else:
-                path = memory.project / relative
-            blocks = list(parse_sections(path, memory.project))
-        except (OSError, ValueError) as exc:
-            reason = (
-                "unable to read file or decode UTF-8"
-                if isinstance(exc, (OSError, UnicodeError))
-                else str(exc)
-            )
-            result["errors"].append(dict(path=relative, reason=reason))
-            continue
+    for relative, (metadata, blocks) in inputs.items():
+        if blocks is None:
+            try:
+                if relative.startswith("@codex/"):
+                    path = codex_summaries() / Path(relative).name
+                elif relative.startswith("@claude/"):
+                    directory = claude_directory(memory.project)
+                    if directory is None:
+                        raise ValueError("Claude project memory directory is no longer available")
+                    path = directory / Path(relative).name
+                else:
+                    path = memory.project / relative
+                blocks = list(parse_sections(path, memory.project))
+            except (OSError, ValueError) as exc:
+                reason = (
+                    "unable to read file or decode UTF-8"
+                    if isinstance(exc, (OSError, UnicodeError))
+                    else str(exc)
+                )
+                result["errors"].append(dict(path=relative, reason=reason))
+                continue
         counts: Counter[str] = Counter()
         for heading, line, body in blocks:
+            if stop is not None and stop.is_set():
+                # Leave the digest unacknowledged. Saved events deduplicate on reconnect.
+                raise InterruptedError("memory collection stopped")
             counts[heading] += 1
             anchor = f"{heading}#{counts[heading]}"
             identity = unicodedata.normalize("NFC", heading + "\n" + body)
@@ -221,7 +250,7 @@ def import_selected(memory: MemoryFlow, selected: list[str]) -> dict:
             if previous == eid:
                 result["duplicate"] += 1
                 continue
-            source = dict(**allowed[relative], heading=heading, anchor=anchor, line=line)
+            source = dict(**metadata, heading=heading, anchor=anchor, line=line)
             prior_sources = origins.get(eid, [])
             sources = [s for s in prior_sources if (s["path"], s["anchor"]) != key] + [source]
             payload = dict(agent_sources=sources)
@@ -232,7 +261,7 @@ def import_selected(memory: MemoryFlow, selected: list[str]) -> dict:
                 payload.update(title=heading or Path(relative).stem, body=body)
                 if related:
                     payload["related_imports"] = sorted(related)
-            memory.append_event(
+            append(
                 "handoff-import",
                 "source" if prior_sources else "propose",
                 "fact",

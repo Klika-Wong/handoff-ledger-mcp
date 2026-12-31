@@ -62,6 +62,8 @@ def add_serve(sub):
     )
     p_serve.add_argument("--team-peer", help="Frozen roster peer ID; requires a supported --agent, no instance")
 
+    p_serve.add_argument("--sync-memory", action="append", default=[], metavar="SOURCE",
+                         help="Collect changed project notes on connect and once per minute")
     idle_option(p_serve)
     connection_options(p_serve)
 
@@ -81,6 +83,13 @@ def run_server(args, exchange, serve):
     if args.team_peer is not None and (args.isolated_instance or args.instance):
         raise ValueError("team-peer does not use instance partitions")
     options = {"profile": args.profile} if args.profile is not None else {}
+    if getattr(args, "sync_memory", None):
+        if (args.profile is not None or args.isolated_instance or args.team_peer
+                or args.instance or args.archive_task or not args.agent
+                or not args.project or str(args.project).strip() in ("", "auto")):
+            raise ValueError("--sync-memory requires an explicit project, named agent and default stdio")
+        from .collect import selections
+        options["sync_memory"] = selections(args.sync_memory)
     if args.idle_seconds is not None:
         if args.profile is not None:
             raise ValueError("--idle-seconds requires the default stdio profile")

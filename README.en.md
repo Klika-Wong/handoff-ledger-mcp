@@ -77,6 +77,20 @@ Codex / Cursor (MCP)┘                    ▲
                                          └── You in terminal: hl approve / hl review / hl direct
 ```
 
+## Optional project setup and incremental notes
+
+From a trusted project, use a persistent virtual environment with this release installed.
+
+```sh
+hl --project . memory sync AGENTS.md .codex/memories
+hl --project . setup codex --install --sync-memory AGENTS.md --sync-memory .codex/memories
+hl --project . memory list --stage candidate
+```
+
+The first command runs once. The second verifies stdio, tool discovery, project and agent before adding a project entry. The probe may initialize local ledger storage. Reload the client and approve project trust if prompted. Generated entries contain local absolute paths. Keep them out of version control. Without `--install`, setup only prints the entry. Without `--sync-memory`, no collector starts.
+
+Each explicit source is checked on connection and every minute while connected. Only project files or supported single-level memory directories are accepted. No home history, automatic approval, deletion or public export. Remove the generated server entry to disconnect. See [details](docs/project-setup.en.md).
+
 ## Set up in one minute
 
 After installing in a persistent virtual environment, run `hl setup codex --check`. Replace `codex` with `claude-code`, `cursor`, `opencode` or `gemini-cli`. This checks two local stdio processes in a disposable project and prints a configuration for the installed interpreter. Merge the output with the existing client configuration. It does not edit your files or test login. For uvx, use the instructions below.

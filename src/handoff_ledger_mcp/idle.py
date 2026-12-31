@@ -77,9 +77,16 @@ class Link:
         self.inflight = set()
         self.pinned = False
         self.stateless = False
+        self.on_ready = None
         self.last = monotonic()
         self.list_id = None
         self.catalog = None
+
+    def _notify_ready(self):
+        # Under self.lock, once per controller, including across worker suspension.
+        if self.on_ready and (self.stateless or (self.handshake_ok and self.initialized)):
+            callback, self.on_ready = self.on_ready, None
+            callback()
 
     def start(self):
         ex = self.exchange
@@ -92,12 +99,19 @@ class Link:
         private = self.single_stdio and _job_owner() is not None
         proc = None if private else connect(config)
         if proc is None or not proc.ready():
-            proc = self._dedicated(config)
-            if proc.stdout.readline().rstrip() != _READY.rstrip():
-                proc.stdin.close()
-                proc.stdout.close()
-                proc.wait()
-                raise RuntimeError("Ledger worker startup failed")
+            # A transient failure is safe to retry only before forwarding any client frame.
+            for attempt in range(2):
+                proc = None
+                try:
+                    proc = self._dedicated(config)
+                    if proc.stdout.readline().rstrip() == _READY.rstrip():
+                        break
+                except OSError:
+                    pass
+                if proc is not None:
+                    self._discard(proc)
+                if attempt:
+                    raise RuntimeError("Ledger worker startup failed twice")
         # Never retry a handshake or business frame after this point.
         self.process = proc
         self._attach(proc)
@@ -114,9 +128,25 @@ class Link:
             [sys.executable, "-I", "-B", "-c", code, root, user_site if user_site in sys.path else ""],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, close_fds=True,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        proc.stdin.write(_encode(config))
-        proc.stdin.flush()
+        try:
+            proc.stdin.write(_encode(config))
+            proc.stdin.flush()
+        except (OSError, ValueError):
+            self._discard(proc)
+            raise
         return proc
+
+    @staticmethod
+    def _discard(proc):
+        from contextlib import suppress
+        for stream in (proc.stdin, proc.stdout):
+            with suppress(OSError):
+                stream.close()
+        try:
+            proc.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
 
     def _attach(self, proc):
         if self.snapshot is not None and self.hello:
@@ -150,7 +180,10 @@ class Link:
             with self.lock:
                 if self.hello is None and "result" in message and "id" in message:
                     # The newer SDK can accept per-request envelopes with no handshake.
-                    self.stateless = True
+                    key = message["id"]
+                    if type(key) in (int, str) and key in self.inflight:
+                        self.stateless = True
+                        self._notify_ready()
                 if message.get("method") == "notifications/tools/list_changed":
                     self.list_id = self.catalog = None
                 if self.list_id is not None and message.get("id") == self.list_id:
@@ -162,6 +195,8 @@ class Link:
                     self.handshake_ok = "result" in message
                     if not self.handshake_ok:
                         self.pinned = True
+                    else:
+                        self._notify_ready()
                 if not message or ("method" in message and "id" in message):
                     self.pinned = True
                 elif "id" in message:
@@ -203,6 +238,7 @@ class Link:
             elif method == "notifications/initialized" and self.hello and "id" not in message:
                 if not self.initialized and len(raw) <= 4096:
                     self.initialized = raw
+                    self._notify_ready()
             if "id" in message:
                 key = message["id"]
                 if type(key) not in (int, str) or key in self.inflight:
@@ -246,7 +282,7 @@ class Link:
             observe_safely(self.exchange, self.snapshot["watching"])
 
 
-def serve(exchange, *, idle_seconds=IDLE, **options):
+def serve(exchange, *, idle_seconds=IDLE, sync_memory=None, **options):
     # A bounded queue applies backpressure. No SDK imports on the idle side.
     incoming = Queue(maxsize=2)
 
@@ -259,7 +295,13 @@ def serve(exchange, *, idle_seconds=IDLE, **options):
         finally:
             incoming.put(None)
 
+    collector = None
+    if sync_memory:
+        from .collect import Collector
+        collector = Collector(exchange.project, exchange.memory_dir_name, sync_memory)
     link = Link(exchange, options, sys.stdout.buffer, single_stdio=True)
+    if collector:
+        link.on_ready = collector.thread.start
     Thread(target=read, daemon=True).start()
     deadline = monotonic() + CHECK
     try:
@@ -283,6 +325,10 @@ def serve(exchange, *, idle_seconds=IDLE, **options):
                 link.observe()
                 deadline = monotonic() + CHECK
     finally:
+        if collector:
+            with link.lock:
+                link.on_ready = None
+            collector.close()
         if link.process:
             proc = link.process
             link.close()
