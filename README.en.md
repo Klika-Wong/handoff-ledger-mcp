@@ -89,7 +89,7 @@ hl --project . memory list --stage candidate
 
 The first command runs once. The second verifies stdio, tool discovery, project and agent before adding a project entry. The probe may initialize local ledger storage. Reload the client and approve project trust if prompted. Generated entries contain local absolute paths. Keep them out of version control. Without `--install`, setup only prints the entry. Without `--sync-memory`, no collector starts.
 
-Each explicit source is checked on connection and every minute while connected. Only project files or supported single-level memory directories are accepted. No home history, automatic approval, deletion or public export. Remove the generated server entry to disconnect. See [details](docs/guide.en.md#automatic-project-setup).
+Each explicit source is checked on connection and every minute while connected. Only project files or supported single-level memory directories are accepted. No home history, automatic approval, deletion or public export. Remove the generated server entry to disconnect. See [details](docs/project-setup.en.md).
 
 ## Set up in one minute
 

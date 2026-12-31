@@ -67,6 +67,7 @@ include = [
   "/README.en.md",
   "/docs/setup.zh-CN.md",
   "/docs/guide.en.md",
+  "/docs/project-setup.en.md",
   "/docs/light-mcp.md",
   "/docs/adaptive-ledger.md",
   "/docs/auto-session.md",

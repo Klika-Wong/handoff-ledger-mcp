@@ -329,13 +329,3 @@ Two clients can follow a task without forwarding chat transcripts. Each keeps it
 ## Local notifications and opt-in model listeners
 
 See [local listeners and durable schedules](peers.en.md) for scoped context, approvals, limits and crash recovery. Model calls require operator opt-in.
-
-## Automatic project setup
-
-For DeepSeek Harness use `hl --project . setup deepseek --install --sync-memory .dsh/memory`. In this project, launch `dsh headless --patch .dsh/handoff-ledger.cordis.yml` to load the separate overlay. Omit the patch to disconnect. No global profile changes are needed.
-
-Check tool discovery in a fresh client. If project settings are not loaded, OpenCode can read the project file via a process-scoped OPENCODE_CONFIG. Claude Code accepts --mcp-config pointing at .mcp.json. WorkBuddy ACP hosts must supply the server in mcpServers at session/new. Keep project trust and tool approvals enabled. Each sync batch checkpoints Git once after individually flushing new events.
-
-Use `hl --project . setup CLIENT --install` for codex, claude-code, gemini-cli, cursor, opencode (v2), opencode-v1, workbuddy or antigravity. This verifies the installed server over stdio, not the desktop client's login or trust decisions. Existing distinct entries are preserved. Conflicts and OpenCode JSONC require manual review. A dedicated worker may retry once before receiving any client frame. Never replay an interrupted tool call without inspecting its receipt.
-
-Repeat `--sync-memory SOURCE` for exact project notes or supported project folders such as .codex/memories, .claude/memory, .gemini/memory, .opencode/memory, .workbuddy/memory, .antigravity/memory and .dsh/memory. The default named stdio connection scans asynchronously after initialization and every minute until disconnected. Shutdown finishes the current entry. Incomplete sources are retried and deduplicated on reconnect. The same source names work with `hl --project . memory sync SOURCE...`. One level only, up to 128 files, 1 MiB each, 8 MiB of changes and 256 changed sections per pass. Failed files are retried. Review candidates with `hl memory list --stage candidate`. Removing a file never removes ledger history. Remove the flags or the generated server entry and reload to stop collecting.
